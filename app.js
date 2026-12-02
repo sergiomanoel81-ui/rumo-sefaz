@@ -923,8 +923,8 @@
     if (QBANCO) return Promise.resolve(QBANCO);
     if (!qCarregando) {
       qCarregando = Promise.all([
-        fetch("questoes/cesgranrio.json?v=10").then((r) => r.json()),
-        fetch("questoes/leiseca.json?v=10").then((r) => r.json()),
+        fetch("questoes/cesgranrio.json?v=11").then((r) => r.json()),
+        fetch("questoes/leiseca.json?v=11").then((r) => r.json()),
       ]).then(([c, l]) => {
         QBANCO = { cesg: c.questoes || [], lei: l.questoes || [] };
         qErro = false;
@@ -962,7 +962,7 @@
         if (cfg.materia !== "todas") pool = pool.filter((q) => q.m === cfg.materia);
       }
       if (!pool.length) { toast("Não há questões pra essa escolha."); qSessao = null; renderQuestoes(); return; }
-      qSessao = { itens: embaralhar(pool).slice(0, Q_POR_SESSAO).map(prepararItem), i: 0, acertos: 0, resp: null, fim: false, erradas: !!soErradas };
+      qSessao = { itens: embaralhar(pool).slice(0, Q_POR_SESSAO).map(prepararItem), i: 0, acertos: 0, resps: [], fim: false, revendo: false, erradas: !!soErradas };
       renderQuestoes();
     }).catch(() => { renderQuestoes(); });
   }
@@ -980,12 +980,14 @@
     if (ok && i >= 0) estado.qErradas.splice(i, 1);
     salvar();
   }
+  function respostaAtual(s) { return s.resps[s.i] == null ? null : s.resps[s.i]; }
+  function nRespondidas(s) { return s.resps.filter((x) => x != null).length; }
   function responder(valor) {
     const s = qSessao;
-    if (!s || s.resp !== null) return;
+    if (!s || respostaAtual(s) !== null) return; // resposta dada fica travada (não altera as estatísticas)
     const it = s.itens[s.i];
     const ok = it.tipo === "mc" ? !!it.alts[valor].certa : (valor === "certo") === it.certo;
-    s.resp = valor;
+    s.resps[s.i] = valor;
     if (ok) s.acertos++;
     registrarResposta(it, ok);
     renderQuestoes();
@@ -993,8 +995,14 @@
   function proximaQuestao() {
     const s = qSessao;
     if (!s) return;
-    if (s.i + 1 >= s.itens.length) s.fim = true;
-    else { s.i++; s.resp = null; }
+    if (s.i + 1 >= s.itens.length) { s.fim = true; s.revendo = false; }
+    else s.i++;
+    renderQuestoes();
+  }
+  function questaoAnterior() {
+    const s = qSessao;
+    if (!s || s.i === 0) return;
+    s.i--;
     renderQuestoes();
   }
 
@@ -1050,7 +1058,8 @@
   }
 
   function renderQuestaoAtual(v) {
-    const s = qSessao, it = s.itens[s.i], resp = s.resp, respondida = resp !== null;
+    const s = qSessao, it = s.itens[s.i], resp = respostaAtual(s), respondida = resp !== null;
+    const voltou = respondida && (s.revendo || s.i < nRespondidas(s) - 1);
     let corpo, fb = "";
     if (it.tipo === "mc") {
       const alts = it.alts.map((a, i) => {
@@ -1089,14 +1098,16 @@
     v.innerHTML = `
       <div class="q-wrap">
         <div class="card">
-          <div class="q-head"><span class="q-tag">${tag}</span><span>${s.erradas ? "refazendo erradas · " : ""}${s.i + 1} de ${s.itens.length}</span></div>
+          <div class="q-head"><span class="q-tag">${tag}</span><span>${s.revendo ? "revendo · " : s.erradas ? "refazendo erradas · " : ""}${s.i + 1} de ${s.itens.length}</span></div>
+          ${voltou ? `<div class="q-revendo">↩ Você já respondeu esta. A resposta fica registrada como foi dada.</div>` : ""}
           <div style="font-family:var(--f-hand);font-size:16px;color:var(--text-2);margin-bottom:8px">${esc(it.m)}</div>
           ${corpo}
           ${fb}
           <div class="q-foot">
-            <span class="placar">acertos: ${s.acertos} de ${s.i + (respondida ? 1 : 0)}</span>
-            <span style="display:flex;gap:10px">
-              <button class="btn" id="q-sair">Encerrar</button>
+            <span class="placar">acertos: ${s.acertos} de ${nRespondidas(s)}</span>
+            <span style="display:flex;gap:10px;flex-wrap:wrap">
+              ${s.i > 0 ? `<button class="btn" id="q-ant">← Anterior</button>` : ""}
+              <button class="btn" id="q-sair">${s.revendo ? "Voltar ao resultado" : "Encerrar"}</button>
               ${respondida ? `<button class="btn primary" id="q-prox" style="width:auto">${s.i + 1 >= s.itens.length ? "Ver resultado" : "Próxima →"}</button>` : ""}
             </span>
           </div>
@@ -1105,11 +1116,15 @@
     v.querySelectorAll(".q-alt").forEach((b) => b.addEventListener("click", () => responder(+b.dataset.i)));
     v.querySelectorAll("[data-ce]").forEach((b) => b.addEventListener("click", () => responder(b.dataset.ce)));
     const bp = el("q-prox"); if (bp) bp.addEventListener("click", proximaQuestao);
+    const ba = el("q-ant"); if (ba) ba.addEventListener("click", questaoAnterior);
     const bl = el("q-lei"); if (bl) bl.addEventListener("click", () => abrirLei(leiDoRotulo(it.l), chaveDoRef(it.r), it.r));
     el("q-sair").addEventListener("click", () => {
-      if (s.i === 0 && !respondida) { qSessao = null; renderQuestoes(); return; }
+      if (s.revendo) { s.fim = true; s.revendo = false; renderQuestoes(); return; }
+      const n = nRespondidas(s);
+      if (!n) { qSessao = null; renderQuestoes(); return; }
       s.fim = true;
-      s.itens = s.itens.slice(0, s.i + (respondida ? 1 : 0)); // só as que ela respondeu
+      s.itens = s.itens.slice(0, n); // só as que ela respondeu
+      s.resps = s.resps.slice(0, n);
       renderQuestoes();
     });
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1127,6 +1142,7 @@
             <div class="nota">${s.acertos}/${s.itens.length}</div>
             <div class="meta-lbl">${pct}% de acertos nesta sessão</div>
           </div>
+          <button class="btn" id="q-rever" style="width:100%;margin-bottom:10px">↩ Rever as questões desta sessão</button>
           <div class="btn-row">
             <button class="btn" id="q-novo" style="flex:1">Nova sessão</button>
             ${estado.qErradas.length ? `<button class="btn primary" id="q-refazer" style="flex:1">Refazer erradas (${estado.qErradas.length})</button>` : ""}
@@ -1134,6 +1150,7 @@
         </div>
       </div>`;
     el("q-novo").addEventListener("click", () => { qSessao = null; renderQuestoes(); });
+    el("q-rever").addEventListener("click", () => { s.fim = false; s.revendo = true; s.i = 0; renderQuestoes(); });
     const br = el("q-refazer"); if (br) br.addEventListener("click", () => iniciarSessaoQuestoes(true));
   }
 
@@ -1148,7 +1165,7 @@
   const LEI_CACHE = {};
   function carregarLei(id) {
     if (LEI_CACHE[id]) return Promise.resolve(LEI_CACHE[id]);
-    return fetch(`leis/${id}.json?v=10`).then((r) => r.json()).then((j) => (LEI_CACHE[id] = j));
+    return fetch(`leis/${id}.json?v=11`).then((r) => r.json()).then((j) => (LEI_CACHE[id] = j));
   }
   function leiDoRotulo(l) {
     if (!l) return null;
@@ -1530,6 +1547,16 @@
     el("view-sobre").innerHTML = `
       <img class="capa-sobre" src="img/capa.jpg" alt="Capa do caderno Rumo à SEFAZ" />
       <div class="card">
+        <h3>Seus dados ${hlp("backup")}</h3>
+        <p class="dica">Tudo o que você registra fica salvo <strong>só neste aparelho</strong>. As atualizações do app não apagam nada; o que apaga é limpar os dados do navegador, desinstalar o app ou trocar de aparelho. Por isso, faça um backup de vez em quando.</p>
+        <p class="dica" id="dados-status">Último backup: ${estado.perfil.ultimoBackup ? estado.perfil.ultimoBackup.split("-").reverse().join("/") : "nenhum ainda"}</p>
+        <div class="btn-row">
+          <button class="btn primary" id="bk-baixar" style="flex:1">⬇ Baixar backup</button>
+          <button class="btn" id="bk-restaurar" style="flex:1">⬆ Restaurar backup</button>
+        </div>
+        <input type="file" id="bk-arquivo" accept="application/json,.json" style="display:none" />
+      </div>
+      <div class="card">
         <h3>Em que este app se baseia</h3>
         <p style="font-size:14px;color:var(--text-2);line-height:1.6">A lista de matérias e a prioridade de cada uma vêm da <strong>última prova já realizada</strong> para o cargo: concurso <strong>SEFAZ-BA — Agente de Tributos Estaduais</strong>, aplicado pela banca <strong>FGV em 2022</strong> (70 questões objetivas). Os pesos do cronograma seguem quantas questões cada matéria teve nessa prova — não são chutes.</p>
       </div>
@@ -1580,6 +1607,56 @@
         <p style="font-size:14px;color:var(--text-2);line-height:1.6">Este app é uma ferramenta de <strong>organização</strong>, montada a partir de dados públicos da prova anterior. Ele <strong>não substitui o edital oficial</strong> e o conteúdo é um ponto de partida que pode ser editado e ajustado a qualquer momento.</p>
       </div>
     `;
+    ligarBackup();
+  }
+
+  /* --------------------------- backup -------------------------------------- */
+  function ligarBackup() {
+    const st = el("dados-status");
+    if (st && navigator.storage && navigator.storage.persisted) {
+      navigator.storage.persisted().then((ok) => {
+        if (ok) st.textContent += " · armazenamento protegido ✅";
+      }).catch(() => {});
+    }
+    el("bk-baixar").addEventListener("click", baixarBackup);
+    el("bk-restaurar").addEventListener("click", () => el("bk-arquivo").click());
+    el("bk-arquivo").addEventListener("change", (e) => {
+      const f = e.target.files && e.target.files[0];
+      e.target.value = "";
+      if (f) restaurarBackup(f);
+    });
+  }
+  function baixarBackup() {
+    estado.perfil.ultimoBackup = S.hojeISO();
+    salvar();
+    const blob = new Blob([JSON.stringify(estado)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `rumo-sefaz-backup-${S.hojeISO()}.json`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    toast("Backup salvo na pasta Downloads.");
+    renderSobre();
+  }
+  function restaurarBackup(arquivo) {
+    arquivo.text().then((txt) => {
+      let dados;
+      try { dados = JSON.parse(txt); } catch (e) { dados = null; }
+      if (!dados || !Array.isArray(dados.materias) || !Array.isArray(dados.sessoes) || !dados.perfil) {
+        modalInfo("Arquivo inválido", "Esse arquivo não parece um backup do Rumo à SEFAZ. Nada foi alterado.");
+        return;
+      }
+      const quando = dados.perfil.ultimoBackup ? dados.perfil.ultimoBackup.split("-").reverse().join("/") : "data desconhecida";
+      const bg = abrirModal(`<h3>Restaurar backup?</h3>
+        <p class="sub">Backup de <strong>${esc(quando)}</strong>: ${dados.sessoes.length} sessões de estudo e ${(dados.respostas || []).length} questões respondidas.</p>
+        <p class="sub">Os dados atuais deste aparelho serão <strong>substituídos</strong> pelos do backup. O que você fez depois dele se perde. Se estiver em dúvida, baixe um backup de agora antes.</p>
+        <div class="btn-row"><button class="btn" id="mod-cancel" style="flex:1">Cancelar</button><button class="btn" id="mod-ok" style="flex:1;background:var(--coral)">Restaurar</button></div>`);
+      bg.querySelector("#mod-cancel").onclick = fecharModal;
+      bg.querySelector("#mod-ok").onclick = () => {
+        localStorage.setItem(S.STORE_KEY, JSON.stringify(dados));
+        location.reload();
+      };
+    }).catch(() => modalInfo("Não consegui ler o arquivo", "Tente de novo escolhendo o arquivo .json do backup."));
   }
 
   /* --------------------------- toast simples ------------------------------- */
@@ -1632,6 +1709,7 @@
     sequencia: { t: "Sequência 🔥", d: "Quantos dias seguidos você estudou. Estude pelo menos um pouquinho todos os dias pra não zerar a ofensiva!" },
     progresso: { t: "Progresso no edital", d: "A porcentagem do conteúdo que você já concluiu — no total e matéria por matéria. Vai subindo conforme você marca tópicos como estudados." },
     revisoes: { t: "Revisões", d: "Quando você conclui um tópico, ele volta pra revisão depois de alguns dias. Ao revisar, diga como foi: Errei, Difícil, Bom ou Fácil. O app usa o FSRS (o mesmo método do Anki) pra calcular a próxima data: o que você lembra fácil volta mais tarde, o que você erra volta logo." },
+    backup: { t: "Backup", d: "\"Baixar backup\" salva um arquivo .json com tudo (plano, sessões, anotações, revisões, questões e simulados) na pasta Downloads. Guarde no Drive ou mande pra você no WhatsApp. Se um dia trocar de aparelho ou limpar o navegador, use \"Restaurar backup\" e escolha esse arquivo." },
     anotacoes: { t: "Anotações das aulas", d: "Ao salvar uma sessão (no cronômetro ou no lançamento manual), escreva o que viu, a dúvida ou o que precisa revisar. As observações ficam aqui e no dia correspondente do Histórico. Toque em editar pra corrigir." },
     simulados: { t: "Simulados", d: "Registre cada simulado que fizer (de cursinho, de prova antiga ou do app). O gráfico mostra sua evolução e, se você informar a nota de corte na aba Cronograma, ela aparece como linha de referência." },
     modo: { t: "Ciclo x Semanal", d: "Ciclo de Estudos: uma fila que roda sem parar, ótima pra rotina imprevisível — você estuda o próximo quando dá, sem data fixa. Cronograma Semanal: organiza os tópicos em dias fixos, tipo um calendário." },
@@ -1761,6 +1839,11 @@
   /* --------------------------- service worker ------------------------------ */
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
+  }
+
+  // pede ao navegador pra tratar os dados como permanentes (o Android não limpa sozinho)
+  if (navigator.storage && navigator.storage.persist) {
+    navigator.storage.persisted().then((ok) => { if (!ok) navigator.storage.persist().catch(() => {}); }).catch(() => {});
   }
 
   // inicial

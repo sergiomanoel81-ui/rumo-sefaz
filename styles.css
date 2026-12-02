@@ -624,3 +624,4 @@ textarea:focus { outline: 3px solid var(--yellow); outline-offset: 1px; }
 .link-btn { position: absolute; right: 10px; bottom: 6px; background: none; border: none; font-family: var(--f-hand); font-size: 15px; color: #1f6f58; text-decoration: underline; padding: 0; }
 .dia-obs { display: block; font-size: 14px; color: var(--ink-2); margin-top: 4px; white-space: pre-wrap; }
 @media (min-width: 760px) { .main { padding-bottom: 110px; } }
+.q-revendo { font-family: var(--f-hand); font-size: 15px; background: var(--sky); border: 1.5px solid var(--ink); border-radius: var(--hand); padding: 2px 10px; margin-bottom: 10px; display: inline-block; }
