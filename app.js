@@ -246,10 +246,21 @@
     if (!estado.concurso.dataProva) return null;
     return Math.round((new Date(estado.concurso.dataProva + "T00:00:00") - new Date(S.hojeISO() + "T00:00:00")) / 864e5);
   }
+  // dias até a próxima prova que ainda vem: a da SEFAZ e, com o modo Receita ligado, a da Receita
+  function diasAteProximaProva() {
+    const datas = [estado.concurso.dataProva];
+    if (estado.receita && estado.receita.ativo) datas.push(estado.receita.dataProva);
+    const hoje = new Date(S.hojeISO() + "T00:00:00");
+    const ds = datas.filter(Boolean).map((d) => Math.round((new Date(d + "T00:00:00") - hoje) / 864e5)).filter((n) => n > 1);
+    return ds.length ? Math.min(...ds) : null;
+  }
+  function tetoRevisao() {
+    const ate = diasAteProximaProva();
+    return ate ? Math.min(60, ate - 1) : 60; // a última revisão cai no máximo na véspera da prova
+  }
   function motorFSRS() {
     if (!FSRS_LIB) return null;
-    const ate = diasAteProva();
-    const teto = ate && ate > 1 ? Math.min(60, ate) : 60; // nenhuma revisão depois da prova
+    const teto = tetoRevisao();
     return FSRS_LIB.fsrs(FSRS_LIB.generatorParameters({ enable_fuzz: false, enable_short_term: false, request_retention: 0.9, maximum_interval: teto }));
   }
   function hidratar(c) {
@@ -566,9 +577,15 @@
     const r = F.repeat(hidratar(x.c), agora);
     const dias = (due) => Math.max(1, Math.round((new Date(due) - agora) / 864e5));
     const bom = dias(r[3].card.due);
-    const dif = Math.max(1, Math.min(DIFICIL_DIAS, bom));
+    const dif = Math.max(1, Math.min(DIFICIL_DIAS, bom, tetoRevisao()));
     const due = new Date(agora.getTime() + dif * 864e5);
     r[2].card = Object.assign({}, r[2].card, { due, scheduled_days: dif });
+    // a biblioteca força Bom > Difícil e Fácil > Bom, o que pode passar do teto:
+    // nenhuma resposta marca revisão depois da véspera da prova
+    const teto = tetoRevisao();
+    [1, 3, 4].forEach((g) => {
+      if (dias(r[g].card.due) > teto) r[g].card = Object.assign({}, r[g].card, { due: new Date(agora.getTime() + teto * 864e5), scheduled_days: teto });
+    });
     return r;
   }
   // prévia de quando volta cada resposta (Errei/Difícil/Bom/Fácil), em dias
@@ -1560,8 +1577,8 @@ Me devolva: 1) a nota de cada item do espelho e o total de 0 a 30; 2) onde perdi
     if (QBANCO) return Promise.resolve(QBANCO);
     if (!qCarregando) {
       qCarregando = Promise.all([
-        fetch("questoes/cesgranrio.json?v=15").then((r) => r.json()),
-        fetch("questoes/leiseca.json?v=15").then((r) => r.json()),
+        fetch("questoes/cesgranrio.json?v=16").then((r) => r.json()),
+        fetch("questoes/leiseca.json?v=16").then((r) => r.json()),
       ]).then(([c, l]) => {
         QBANCO = { cesg: c.questoes || [], lei: l.questoes || [] };
         qErro = false;
@@ -1802,7 +1819,7 @@ Me devolva: 1) a nota de cada item do espelho e o total de 0 a 30; 2) onde perdi
   const LEI_CACHE = {};
   function carregarLei(id) {
     if (LEI_CACHE[id]) return Promise.resolve(LEI_CACHE[id]);
-    return fetch(`leis/${id}.json?v=15`).then((r) => r.json()).then((j) => (LEI_CACHE[id] = j));
+    return fetch(`leis/${id}.json?v=16`).then((r) => r.json()).then((j) => (LEI_CACHE[id] = j));
   }
   function leiDoRotulo(l) {
     if (!l) return null;
@@ -1965,7 +1982,7 @@ Me devolva: 1) a nota de cada item do espelho e o total de 0 a 30; 2) onde perdi
       </div>
       <div class="card">
         <h3>Agenda de revisões</h3>
-        <p class="dica">As datas se ajustam à sua memória: o que você lembra fácil volta mais tarde, o que você erra volta logo${diasAteProva() != null && diasAteProva() > 0 ? ", e nada fica marcado depois da prova" : ""}.</p>
+        <p class="dica">As datas se ajustam à sua memória: o que você lembra fácil volta mais tarde, o que você erra volta logo${diasAteProximaProva() ? ", e nada fica marcado depois da próxima prova" : ""}.</p>
         ${grupos.length ? gruposHTML : '<div class="empty">Conforme você conclui tópicos, as revisões aparecem aqui.</div>'}
       </div>
     `;
