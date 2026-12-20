@@ -41,14 +41,204 @@
     if (mudou) S.salvarEstado(estado);
   }
   migrarConteudo();
-  // v8: respostas da aba Questões e fila de questões erradas
-  if (!Array.isArray(estado.respostas)) estado.respostas = []; // {d, m, f, ok}
-  if (!Array.isArray(estado.qErradas)) estado.qErradas = []; // ids de questões
-  // v9: revisão adaptativa (FSRS), simulados e dados da prova
-  if (!estado.cards || typeof estado.cards !== "object") estado.cards = {}; // topicoId -> {c: card FSRS, m: materiaId, n: revisões feitas}
-  if (!Array.isArray(estado.revLog)) estado.revLog = []; // {d, t, r}
-  if (!Array.isArray(estado.simulados)) estado.simulados = []; // {id, data, nome, total, acertos, minutos, obs}
-  if (estado.concurso.posEdital == null) estado.concurso.posEdital = false;
+  function normalizar() {
+    // v8: respostas da aba Questões e fila de questões erradas
+    if (!Array.isArray(estado.respostas)) estado.respostas = []; // {id, d, m, f, ok}
+    if (!Array.isArray(estado.qErradas)) estado.qErradas = []; // ids de questões
+    // v9: revisão adaptativa (FSRS), simulados e dados da prova
+    if (!estado.cards || typeof estado.cards !== "object") estado.cards = {}; // topicoId -> {c: card FSRS, m: materiaId, n: revisões feitas}
+    if (!Array.isArray(estado.revLog)) estado.revLog = []; // {id, d, t, r}
+    if (!Array.isArray(estado.simulados)) estado.simulados = []; // {id, data, nome, total, acertos, minutos, obs}
+    if (estado.concurso.posEdital == null) estado.concurso.posEdital = false;
+    // v12 (nuvem): todo registro ganha um identificador, pra juntar aparelhos sem duplicar
+    let ganhou = false;
+    estado.respostas.forEach((r) => { if (!r.id) { r.id = S.uid("r"); ganhou = true; } });
+    estado.revLog.forEach((r) => { if (!r.id) { r.id = S.uid("rv"); ganhou = true; } });
+    if (ganhou) S.salvarEstado(estado);
+  }
+  normalizar();
+
+  /* =========================== MODO RECEITA (v13) ==========================
+     Até a prova da Receita (21/03/2027) o tempo é dividido em três blocos:
+     base comum (as duas provas), Legislação da Bahia (SEFAZ) e matérias só da
+     Receita. Dentro de cada matéria vem primeiro o que mais cai na FGV, com os
+     pré-requisitos na frente. Regra combinada com a Clara para o edital da
+     SEFAZ: prova da SEFAZ antes da Receita = 100% SEFAZ; até 1 mês depois =
+     Bahia sobe pra 30%; mais de 1 mês depois = divisão normal até 21/03.      */
+  const R = window.RECEITA || null;
+  const INC_RANK = { alta: 0, media: 1, baixa: 2 };
+  const GRUPO_LABEL = { comum: "Base comum (as duas provas)", ba: "Legislação da Bahia (SEFAZ)", receita: "Só da Receita", pausada: "Pausadas até o edital da SEFAZ" };
+  const PROVA_LBL = { ambas: "as duas", receita: "Receita", sefaz: "SEFAZ" };
+  function slug(s) { return s.normalize("NFD").replace(/[^A-Za-z]/g, "").toLowerCase().slice(0, 12); }
+  function dowDe(iso) { return new Date(iso + "T00:00:00").getDay(); }
+  function grupoDe(m) { return m.grupo || (R && R.GRUPOS[m.nome]) || "comum"; }
+  function migrarReceita() {
+    if (!R || (estado.receitaV || 0) >= R.versao) return;
+    if (!estado.receita) estado.receita = { ativo: true, dataProva: R.dataProva, divisao: { ...R.divisao } };
+    const p = estado.perfil;
+    if (!Array.isArray(p.minutosDia) || p.minutosDia.length !== 7) p.minutosDia = R.minutosDia.slice();
+    if (!p.sessaoMin) p.sessaoMin = R.sessaoMin;
+    if (!estado.discursiva) estado.discursiva = { notas: [], feitos: {}, escrita: null };
+    const novoTop = (id, x, ordem, prova) => Object.assign(
+      { id, nome: x.nome, ordem, status: "novo", estudadoEm: null, prova, inc: x.inc },
+      x.base ? { base: true } : {}, x.sh ? { sh: true } : {});
+    let next = estado.materias.reduce((mx, m) => Math.max(mx, m.ordem), -1) + 1;
+    // matérias novas (ids fixos, pra nuvem não duplicar entre aparelhos)
+    R.MATERIAS.forEach((rm) => {
+      const id = "rfb_" + rm.key;
+      let m = estado.materias.find((x) => x.id === id) || estado.materias.find((x) => x.nome === rm.nome);
+      if (!m) {
+        m = { id, nome: rm.nome, pesoQ: rm.pesoQ, prioridade: "auto", ordem: next++, grupo: "receita", topicos: [] };
+        estado.materias.push(m);
+      }
+      m.grupo = "receita";
+      rm.topicos.forEach((x, j) => {
+        const tid = id + "_" + String(j + 1).padStart(2, "0");
+        if (!m.topicos.some((t) => t.id === tid)) m.topicos.push(novoTop(tid, x, j, "receita"));
+      });
+    });
+    // matérias que ela já tinha: bloco, etiquetas e tópicos extras da Receita
+    estado.materias.forEach((m) => {
+      if (m.id.startsWith("rfb_")) return;
+      if (!m.grupo) m.grupo = R.GRUPOS[m.nome] || "comum";
+      const regras = R.REGRAS[m.nome] || [];
+      m.topicos.forEach((t) => {
+        if (t.prova) return;
+        if (m.grupo === "ba") { t.prova = /simples/i.test(t.nome) ? "ambas" : "sefaz"; t.inc = "media"; return; }
+        if (m.grupo === "pausada") { t.prova = "sefaz"; t.inc = "media"; return; }
+        const r = regras.find(([re]) => re.test(t.nome));
+        t.prova = r ? r[2] : "ambas";
+        t.inc = r ? r[1] : "media";
+        if (r && r[3]) t.base = true;
+      });
+      const extras = R.EXTRAS[m.nome];
+      if (extras) {
+        const k = slug(m.nome);
+        let ordem = m.topicos.reduce((mx, t) => Math.max(mx, t.ordem || 0), -1) + 1;
+        extras.forEach((x, j) => {
+          const tid = "rfbx_" + k + "_" + String(j + 1).padStart(2, "0");
+          if (!m.topicos.some((t) => t.id === tid)) m.topicos.push(novoTop(tid, x, ordem++, "receita"));
+        });
+      }
+    });
+    estado.receitaV = R.versao;
+    replanejarHoje();
+    salvar();
+  }
+  function faseReceita() {
+    const r = estado.receita;
+    if (!R || !r || !r.ativo) return { modo: "sefaz", motivo: "Modo Receita desligado." };
+    const hoje = S.hojeISO();
+    if (hoje > r.dataProva) return { modo: "sefaz", motivo: "A prova da Receita já passou: agora é 100% SEFAZ." };
+    const sz = estado.concurso.dataProva;
+    if (sz && sz >= hoje && sz <= r.dataProva) return { modo: "sefaz", motivo: "A prova da SEFAZ vem antes da Receita (ou no mesmo dia): foco total na SEFAZ." };
+    const d = r.divisao;
+    if (sz && sz >= hoje && sz <= S.addDiasISO(r.dataProva, 30)) {
+      const ba = Math.max(d.ba, 30);
+      return { modo: "receita", div: { comum: d.comum, ba, receita: Math.max(0, 100 - d.comum - ba) }, motivo: "A prova da SEFAZ é até 1 mês depois da Receita: a Legislação da Bahia subiu pra 30%." };
+    }
+    return { modo: "receita", div: { ...d }, motivo: sz ? "A prova da SEFAZ é mais de 1 mês depois da Receita: segue a divisão combinada até 21/03 e depois vira 100% SEFAZ." : "Quando sair a data da prova da SEFAZ, informe aqui: o plano se ajusta sozinho." };
+  }
+  function modoReceita() { return faseReceita().modo === "receita"; }
+  function capDia(iso) {
+    if (estado.receita && iso >= estado.receita.dataProva) return 0;
+    return (estado.perfil.minutosDia || [])[dowDe(iso)] || 0;
+  }
+  function durTopico(t) { return t.inc === "baixa" ? R.leituraMin : (estado.perfil.sessaoMin || R.sessaoMin); }
+  function pesoReceita(m) {
+    if (m.id.startsWith("rfb_")) { const x = R.MATERIAS.find((rm) => "rfb_" + rm.key === m.id); return x ? x.peso : 8; }
+    return R.PESOS[m.nome] || 4;
+  }
+  function topicosReceitaOrdenados(m) {
+    const pr = (t) => (t.prova === "sefaz" && grupoDe(m) !== "ba" ? 1 : 0);
+    return m.topicos.filter((t) => t.status !== "concluido").sort((a, b) =>
+      pr(a) - pr(b) || (b.base ? 1 : 0) - (a.base ? 1 : 0) || (INC_RANK[a.inc] ?? 1) - (INC_RANK[b.inc] ?? 1) || a.ordem - b.ordem);
+  }
+  // Fila do modo Receita: reparte os minutos entre os blocos conforme a
+  // divisão e, dentro de cada bloco, entre as matérias conforme o peso delas
+  // na prova (toda matéria aparece de tempos em tempos, nenhuma fica zerada).
+  function filaReceita(div) {
+    div = div || faseReceita().div || R.divisao;
+    const blocos = ["comum", "ba", "receita"].map((g) => ({
+      g, peso: div[g] || 0, vt: 0,
+      mats: estado.materias.filter((m) => grupoDe(m) === g)
+        .map((m) => ({ m, w: pesoReceita(m), vt: 0, tops: topicosReceitaOrdenados(m) }))
+        .filter((x) => x.tops.length),
+    })).filter((b) => b.peso > 0 && b.mats.length);
+    const out = [];
+    let guarda = 0;
+    while (blocos.length && guarda++ < 5000) {
+      blocos.sort((a, b) => a.vt - b.vt);
+      const b = blocos[0];
+      b.mats.sort((x, y) => x.vt - y.vt);
+      const f = b.mats[0];
+      const top = f.tops.shift();
+      const min = durTopico(top);
+      out.push({ tipo: "topico", mat: f.m, top, min });
+      f.vt += min / f.w;
+      b.vt += min / b.peso;
+      if (!f.tops.length) b.mats.shift();
+      if (!b.mats.length) blocos.shift();
+    }
+    return out;
+  }
+  // Discursiva: tema da semana (segunda a domingo), a partir de 21/12/2026
+  function semanaDisc(iso) {
+    return Math.round((new Date(inicioSemana(iso) + "T00:00:00") - new Date(R.inicioDisc + "T00:00:00")) / 864e5 / 7);
+  }
+  function temaDaSemana(iso) {
+    if (!R) return null;
+    const n = semanaDisc(iso);
+    return n >= 0 && n < R.TEMAS.length ? { n, tema: R.TEMAS[n] } : null;
+  }
+  // Itens fixos do dia: leitura da discursiva (seg–sex); domingo = escrita + revisão da semana
+  function extrasDoDia(iso) {
+    const cap = capDia(iso);
+    if (!cap || !estado.discursiva) return [];
+    const dow = dowDe(iso);
+    const td = temaDaSemana(iso);
+    const x = [];
+    if (td && dow >= 1 && dow <= 5) x.push({ tipo: "x", id: `x:ler:${iso}`, titulo: `Discursiva · ${R.DIA_LEITURA[dow - 1]}`, sub: td.tema.titulo, min: R.leituraMin });
+    if (dow === 0) {
+      if (td) x.push({ tipo: "x", id: `x:escrever:${iso}`, titulo: "Discursiva · escrever como na prova", sub: td.tema.titulo, min: R.discMin });
+      x.push({ tipo: "x", id: `x:revisar:${iso}`, titulo: "Revisão da semana", sub: "reveja os tópicos que você estudou de segunda a sábado", min: Math.max(0, cap - (td ? R.discMin : 0)) });
+    }
+    x.forEach((i) => { i.feito = !!estado.discursiva.feitos[i.id]; });
+    return x;
+  }
+  function montarDiaReceita(iso, fila, fixos) {
+    const base = [...extrasDoDia(iso), ...(fixos || [])];
+    let cap = capDia(iso) - base.reduce((a, i) => a + i.min, 0);
+    const pegos = [];
+    while (cap >= 15 && fila.length) {
+      const j = fila.slice(0, 12).findIndex((x) => x.min <= cap);
+      if (j < 0) break;
+      const [x] = fila.splice(j, 1);
+      pegos.push(x);
+      cap -= x.min;
+    }
+    // sobra do dia (menos que uma sessão): revisões e questões
+    if (cap >= 15) pegos.push(itemQuestoes(iso, cap));
+    return [...base, ...pegos];
+  }
+  function itemQuestoes(iso, min) {
+    const id = `x:questoes:${iso}`;
+    return { tipo: "x", id, titulo: "Revisões e questões", sub: "faça as revisões do dia e questões do que você estudou", min, feito: !!(estado.discursiva && estado.discursiva.feitos[id]) };
+  }
+  function idDoItem(it) { return it.tipo === "x" ? it.id : it.top.id; }
+  function resolverIds(ids, dia) {
+    const extras = extrasDoDia(dia);
+    const itens = [];
+    let comQuestoes = false;
+    ids.forEach((id) => {
+      if (id.startsWith("x:questoes:")) { comQuestoes = true; return; }
+      if (id.startsWith("x:")) { const x = extras.find((e) => e.id === id); if (x) itens.push(x); return; }
+      const a = acharTopico(id);
+      if (a) itens.push({ tipo: "topico", mat: a.m, top: a.t, min: R ? durTopico(a.t) : 0 });
+    });
+    if (comQuestoes) itens.push(itemQuestoes(dia, Math.max(15, capDia(dia) - itens.reduce((a, i) => a + i.min, 0))));
+    return itens;
+  }
 
   /* --------------------------- FSRS (revisão adaptativa) ------------------- */
   const FSRS_LIB = window.FSRS || null;
@@ -110,11 +300,14 @@
   // delas termina, entra a próxima da fila — ordenada por prioridade
   // (alta > média > baixa) e, dentro da mesma prioridade, pela ordem manual.
   // O nº de matérias estudadas ao mesmo tempo = quantas estão em "máxima".
+  // modo SEFAZ: as matérias e os tópicos só da Receita ficam de fora
+  function materiasSefaz() { return estado.materias.filter((m) => grupoDe(m) !== "receita"); }
+  function topicosSefaz(m) { return m.topicos.filter((t) => t.prova !== "receita"); }
   function materiasOrdenadas() {
-    return [...estado.materias].sort((a, b) => pesoNum(b) - pesoNum(a) || a.ordem - b.ordem);
+    return materiasSefaz().sort((a, b) => pesoNum(b) - pesoNum(a) || a.ordem - b.ordem);
   }
   function tamanhoFoco() {
-    const mats = estado.materias;
+    const mats = materiasSefaz();
     if (!mats.length) return 1;
     const topo = Math.max(...mats.map(pesoNum));
     return Math.max(1, mats.filter((m) => pesoNum(m) === topo).length);
@@ -122,7 +315,7 @@
   function ordenarPendentes() {
     const filas = materiasOrdenadas().map((m) => ({
       m,
-      tops: m.topicos.filter((t) => t.status !== "concluido").sort((x, y) => x.ordem - y.ordem),
+      tops: topicosSefaz(m).filter((t) => t.status !== "concluido").sort((x, y) => x.ordem - y.ordem),
     }));
     const K = tamanhoFoco();
     let ativos = [];
@@ -149,7 +342,7 @@
     const sit = {};
     let ativos = 0;
     materiasOrdenadas().forEach((m) => {
-      const pend = m.topicos.filter((t) => t.status !== "concluido").length;
+      const pend = topicosSefaz(m).filter((t) => t.status !== "concluido").length;
       if (!pend) sit[m.id] = "concluida";
       else if (ativos < K) { sit[m.id] = "estudando"; ativos++; }
       else sit[m.id] = "fila";
@@ -169,15 +362,34 @@
     const dia = diaDoPlano();
     const pd = estado.perfil.planoDia;
     const manter = (pd && pd.data === dia && Array.isArray(pd.ids) ? pd.ids : []).filter((id) => {
+      if (id.startsWith("x:")) return false;
       const x = acharTopico(id);
       return x && x.t.status === "concluido";
     });
+    if (modoReceita()) {
+      const fixos = resolverIds(manter, dia);
+      const itens = montarDiaReceita(dia, filaReceita(), fixos);
+      estado.perfil.planoDia = { data: dia, ids: itens.map(idDoItem), modo: "receita" };
+      return;
+    }
     const n = Math.max(1, estado.perfil.topicosPorDia);
     const novos = ordenarPendentes().map((x) => x.top.id).filter((id) => !manter.includes(id)).slice(0, Math.max(0, n - manter.length));
-    estado.perfil.planoDia = { data: dia, ids: [...manter, ...novos] };
+    estado.perfil.planoDia = { data: dia, ids: [...manter, ...novos], modo: "sefaz" };
   }
   // Próximos dias: o 1º é o plano de hoje (fixo); os seguintes seguem a fila.
   function planoProximosDias(qtdDias) {
+    if (modoReceita()) {
+      const { dia, itens } = planoDeHoje();
+      const ja = new Set(itens.filter((i) => i.tipo === "topico").map((i) => i.top.id));
+      const fila = filaReceita().filter((x) => !ja.has(x.top.id));
+      const res = [{ iso: dia, dow: dowDe(dia), itens, hoje: true }];
+      let iso = S.addDiasISO(dia, 1), seg = 0;
+      while (res.length < qtdDias && seg++ < 60) {
+        if (capDia(iso) > 0) res.push({ iso, dow: dowDe(iso), itens: montarDiaReceita(iso, fila) });
+        iso = S.addDiasISO(iso, 1);
+      }
+      return res;
+    }
     const { dia, itens } = planoDeHoje();
     const jaNoPlano = new Set(itens.map((i) => i.top.id));
     const fila = ordenarPendentes().filter((x) => !jaNoPlano.has(x.top.id));
@@ -223,6 +435,10 @@
     let iso = S.hojeISO();
     const dias = estado.perfil.diasEstudo;
     let seg = 0;
+    if (modoReceita()) {
+      while (!capDia(iso) && seg++ < 14) iso = S.addDiasISO(iso, 1);
+      return iso;
+    }
     while (!dias.includes(new Date(iso + "T00:00:00").getDay()) && seg++ < 14) {
       iso = S.addDiasISO(iso, 1);
     }
@@ -232,23 +448,16 @@
   // os concluídos continuam aparecendo marcados. Troca só quando vira o dia.
   function planoDeHoje() {
     const dia = diaDoPlano();
-    const resolver = (ids) => {
-      const itens = [];
-      ids.forEach((id) => {
-        for (const m of estado.materias) {
-          const t = m.topicos.find((x) => x.id === id);
-          if (t) { itens.push({ mat: m, top: t }); break; }
-        }
-      });
-      return itens;
-    };
+    const modo = modoReceita() ? "receita" : "sefaz";
     const pd = estado.perfil.planoDia;
-    let itens = (pd && pd.data === dia && Array.isArray(pd.ids)) ? resolver(pd.ids) : [];
+    const valido = pd && pd.data === dia && Array.isArray(pd.ids) && (pd.modo || "sefaz") === modo;
+    let itens = valido ? resolverIds(pd.ids, dia) : [];
     if (!itens.length) {
-      const ids = ordenarPendentes().slice(0, Math.max(1, estado.perfil.topicosPorDia)).map((x) => x.top.id);
-      estado.perfil.planoDia = { data: dia, ids };
+      itens = modo === "receita"
+        ? montarDiaReceita(dia, filaReceita())
+        : ordenarPendentes().slice(0, Math.max(1, estado.perfil.topicosPorDia)).map((x) => ({ tipo: "topico", ...x }));
+      estado.perfil.planoDia = { data: dia, ids: itens.map(idDoItem), modo };
       salvar();
-      itens = resolver(ids);
     }
     return { dia, itens };
   }
@@ -261,9 +470,12 @@
 
   function progresso() {
     let total = 0, feitos = 0;
-    const porMateria = estado.materias.map((m) => {
-      const t = m.topicos.length;
-      const f = m.topicos.filter((x) => x.status === "concluido").length;
+    const rec = modoReceita();
+    const mats = rec ? estado.materias.filter((m) => grupoDe(m) !== "pausada") : materiasSefaz();
+    const porMateria = mats.map((m) => {
+      const tops = rec ? m.topicos : topicosSefaz(m);
+      const t = tops.length;
+      const f = tops.filter((x) => x.status === "concluido").length;
       total += t; feitos += f;
       return { nome: m.nome, pct: t ? Math.round((f / t) * 100) : 0 };
     });
@@ -359,7 +571,7 @@
     if (!F || !x) return;
     x.c = F.next(hidratar(x.c), new Date(), nota).card;
     x.n = (x.n || 0) + 1;
-    estado.revLog.push({ d: S.hojeISO(), t: topicoId, r: nota });
+    estado.revLog.push({ id: S.uid("rv"), d: S.hojeISO(), t: topicoId, r: nota });
     salvar();
   }
   function nomeTopico(id) {
@@ -372,7 +584,11 @@
 
   /* --------------------------- util DOM ------------------------------------ */
   function el(id) { return document.getElementById(id); }
-  function salvar() { S.salvarEstado(estado); }
+  function salvar() {
+    estado.atualizadoEm = Date.now();
+    S.salvarEstado(estado);
+    if (window.NUVEM) window.NUVEM.mudou();
+  }
 
   /* ============================ TELA: HOJE ================================= */
   function renderHoje() {
@@ -385,16 +601,25 @@
     const prog = progresso();
     const revs = revisoesPendentes();
     const { dia, itens } = planoDeHoje();
+    const rec = modoReceita();
     const ehHojeEstudo = dia === hoje;
-    const feitos = itens.filter((it) => it.top.status === "concluido").length;
+    const feito = (it) => (it.tipo === "x" ? it.feito : it.top.status === "concluido");
+    const feitos = itens.filter(feito).length;
+    const totalMin = itens.reduce((a, it) => a + (it.min || 0), 0);
 
     const tarefasHTML = itens.length
-      ? itens.map((it) => `
+      ? itens.map((it) => it.tipo === "x" ? `
+          <div class="task ${it.feito ? "done" : ""}" data-x="${it.id}">
+            <button class="box" aria-label="Marcar como feito">✓</button>
+            <div class="txt x-txt"><span class="mat">${esc(it.titulo)}</span>${esc(it.sub)}</div>
+            <span class="meta">${fmtMin(it.min)}</span>
+          </div>` : `
           <div class="task ${it.top.status === "concluido" ? "done" : ""}" data-top="${it.top.id}">
             <button class="box" aria-label="Marcar tópico">✓</button>
-            <div class="txt"><span class="mat">${esc(it.mat.nome)}</span>${esc(it.top.nome)}</div>
+            <div class="txt"><span class="mat">${esc(it.mat.nome)}</span>${esc(it.top.nome)}${rec ? etiquetasTopico(it.top) : ""}</div>
+            ${rec ? `<span class="meta">${fmtMin(it.min)}</span>` : ""}
           </div>`).join("")
-      : `<div class="empty">Tudo em dia por aqui! 🎉</div>`;
+      : `<div class="empty">${rec && estado.receita && hoje === estado.receita.dataProva ? "Hoje é a prova da Receita. Boa sorte! 🍀" : "Tudo em dia por aqui! 🎉"}</div>`;
     const avisoDescanso = ehHojeEstudo ? "" :
       `<p style="font-size:14px;color:var(--text-3);margin:0 0 6px">Hoje é folga no seu plano. Este é o próximo dia de estudo:</p>`;
 
@@ -410,7 +635,7 @@
     const ini = inicioSemana(hoje);
     let semanaMin = 0;
     for (let iso = ini; iso <= hoje; iso = S.addDiasISO(iso, 1)) semanaMin += minutosDoDia(iso);
-    const metaSemana = Math.max(1, meta * estado.perfil.diasEstudo.length);
+    const metaSemana = Math.max(1, rec ? estado.perfil.minutosDia.reduce((a, b) => a + b, 0) : meta * estado.perfil.diasEstudo.length);
     const pctSemana = Math.min(100, Math.round((semanaMin / metaSemana) * 100));
 
     // últimos 7 dias
@@ -463,7 +688,7 @@
       </div>
       <div class="dash-grid">
         <div class="card">
-          <h3>Plano recomendado de hoje <span style="font-family:var(--f-hand);font-size:17px;color:var(--text-2)">(${feitos}/${itens.length})</span> ${hlp("hoje")}</h3>
+          <h3>Plano recomendado de hoje <span style="font-family:var(--f-hand);font-size:17px;color:var(--text-2)">(${feitos}/${itens.length}${rec ? ` · ${fmtMin(totalMin)}` : ""})</span> ${hlp(rec ? "hojeReceita" : "hoje")}</h3>
           ${avisoDescanso}
           ${tarefasHTML}
         </div>
@@ -504,9 +729,48 @@
         toggleTopicoPlano(node.dataset.top);
       });
     });
+    el("view-hoje").querySelectorAll(".task[data-x]").forEach((node) => {
+      const id = node.dataset.x;
+      node.querySelector(".box").addEventListener("click", () => toggleExtra(id));
+      node.querySelector(".txt").addEventListener("click", () => {
+        if (id.startsWith("x:revisar:")) modalRevisaoSemana(id.slice(10));
+        else if (id.startsWith("x:questoes:")) irPara("revisoes");
+        else irPara("discursiva");
+      });
+    });
     const be = el("dash-erradas");
     if (be) be.addEventListener("click", () => { irPara("questoes"); iniciarSessaoQuestoes(true); });
     el("capa-mini").addEventListener("click", () => mostrarCapa(null));
+  }
+
+  function etiquetasTopico(t) {
+    let h = "";
+    if (t.prova) h += ` <span class="tagp p-${t.prova}">${PROVA_LBL[t.prova]}</span>`;
+    if (t.inc === "alta") h += ` <span class="tagp inc">cai muito</span>`;
+    if (t.inc === "baixa") h += ` <span class="tagp leve">leitura rápida</span>`;
+    if (t.sh) h += ` <span class="tagp leve">sem histórico</span>`;
+    return h;
+  }
+  function toggleExtra(id) {
+    const f = estado.discursiva.feitos;
+    if (f[id]) delete f[id]; else f[id] = true;
+    salvar();
+    renderHoje();
+  }
+  function modalRevisaoSemana(iso) {
+    const ini = inicioSemana(iso);
+    const lista = [];
+    estado.materias.forEach((m) => m.topicos.forEach((t) => {
+      if (t.status === "concluido" && t.estudadoEm && t.estudadoEm >= ini && t.estudadoEm <= iso) lista.push({ m, t });
+    }));
+    const corpo = lista.length
+      ? lista.map(({ m, t }) => `<div class="dia-item"><span class="mat">${esc(m.nome)}</span>${esc(t.nome)}</div>`).join("")
+      : `<p class="dica">Nenhum tópico concluído nesta semana ainda.</p>`;
+    const bg = abrirModal(`<h3>Revisão da semana</h3>
+      <p class="sub">Releia seus resumos, refaça questões erradas (aba Questões) e faça as revisões da aba Revisões. Tópicos que você concluiu nesta semana:</p>
+      <div style="max-height:50vh;overflow:auto">${corpo}</div>
+      <button class="btn primary" id="info-ok" style="width:100%;margin-top:12px">Fechar</button>`);
+    bg.querySelector("#info-ok").addEventListener("click", fecharModal);
   }
 
   function toggleTopicoPlano(topId) {
@@ -543,8 +807,16 @@
     const c = estado.concurso, d = diasAteProva();
     let txt = c.posEdital ? "edital publicado" : "edital em breve";
     if (d != null) txt = d > 1 ? `faltam ${d} dias` : d === 1 ? "prova amanhã!" : d === 0 ? "prova hoje! boa sorte" : "prova realizada";
+    const rv = estado.receita && estado.receita.ativo && R ? estado.receita : null;
+    const chipR = el("chip-receita");
+    if (rv) txt = "SEFAZ · " + (d == null ? "sem data" : txt);
     chip.textContent = txt;
     chip.title = "Toque para informar o edital e a data da prova";
+    if (chipR) {
+      const dr = rv ? Math.round((new Date(rv.dataProva + "T00:00:00") - new Date(S.hojeISO() + "T00:00:00")) / 864e5) : null;
+      chipR.hidden = !rv || dr < 0;
+      if (rv && dr >= 0) chipR.textContent = dr > 1 ? `Receita · faltam ${dr} dias` : dr === 1 ? "Receita · prova amanhã!" : "Receita · prova hoje!";
+    }
   }
   function cardProvaHTML() {
     const c = estado.concurso, d = diasAteProva();
@@ -581,6 +853,7 @@
       <label>Data da prova</label><input type="date" id="p-data" value="${c.dataProva || ""}" />
       <label>Nota de corte esperada, em % (opcional)</label><input type="number" id="p-corte" min="0" max="100" value="${c.notaCorte || ""}" placeholder="ex.: 70" />
       <p class="dica">O conteúdo das matérias será atualizado pelo edital oficial numa próxima versão do app.</p>
+      ${estado.receita && estado.receita.ativo ? `<p class="dica">Regra combinada com a Receita: prova da SEFAZ antes de 21/03 → foco total na SEFAZ; até 1 mês depois → a Bahia sobe pra 30%; mais tarde → segue a divisão normal até 21/03.</p>` : ""}
       <p class="erro-form" id="p-erro"></p>
       <div class="btn-row"><button class="btn" id="mod-cancel" style="flex:1">Cancelar</button><button class="btn primary" id="mod-ok" style="flex:1">Salvar</button></div>`);
     bg.querySelector("#mod-cancel").onclick = fecharModal;
@@ -591,6 +864,7 @@
       c.posEdital = bg.querySelector("#p-edital").checked;
       c.dataProva = data || null;
       c.notaCorte = corte ? Math.round(+corte) : null;
+      replanejarHoje();
       salvar(); fecharModal(); atualizarChip();
       const ativa = document.querySelector(".view.active");
       if (ativa) irPara(ativa.id.replace("view-", ""));
@@ -600,6 +874,7 @@
 
   /* ============================ TELA: CRONOGRAMA ========================== */
   function renderCronograma() {
+    if (modoReceita()) return renderCronogramaReceita();
     const p = estado.perfil;
     const sit = situacaoMaterias();
     const SIT = { estudando: ["▶ estudando agora", "s-estudando"], fila: ["na fila", "s-fila"], concluida: ["✓ concluída", "s-concluida"] };
@@ -610,7 +885,8 @@
       ["baixa", "Prioridade baixa", "fica pro final"],
     ];
     const linha = (m) => {
-      const tot = m.topicos.length, feitos = m.topicos.filter((t) => t.status === "concluido").length;
+      const tops = topicosSefaz(m);
+      const tot = tops.length, feitos = tops.filter((t) => t.status === "concluido").length;
       const [rot, cls] = SIT[sit[m.id]];
       const tier = prioridadeEfetiva(m);
       return `
@@ -639,6 +915,9 @@
     el("view-cronograma").innerHTML = `
       <div class="banner">📌 Este é o seu <strong>cronograma recomendado</strong>. Primeiro as matérias de <strong>prioridade máxima</strong>; quando uma termina, entra a próxima da fila. Tudo aqui é ajustável por você.</div>
       ${cardProvaHTML()}
+      ${estado.receita && R ? `<div class="card"><div class="sec-title" style="margin-top:0">Receita Federal</div>
+        <p class="dica" style="margin:0">${esc(faseReceita().motivo)}</p>
+        ${!estado.receita.ativo && S.hojeISO() <= estado.receita.dataProva ? `<button class="btn" id="rec-ligar" style="width:100%;margin-top:10px">Ligar o modo Receita de novo</button>` : ""}</div>` : ""}
       <div class="sec-title">Modo de estudo ${hlp("modo")}</div>
       <div class="seg">
         <button data-modo="ciclo" class="${ciclo ? "on" : ""}">Ciclo de Estudos</button>
@@ -668,6 +947,8 @@
     const aplicar = (msg) => { replanejarHoje(); salvar(); renderCronograma(); if (msg) toast(msg); };
     // edital e prova
     el("prova-editar").addEventListener("click", modalProva);
+    const rl = el("rec-ligar");
+    if (rl) rl.addEventListener("click", () => { estado.receita.ativo = true; replanejarHoje(); salvar(); atualizarChip(); renderCronograma(); toast("Modo Receita ligado."); });
     const pa = el("prova-ajustar");
     if (pa) pa.addEventListener("click", () => {
       const dd = diasEstudoAte(estado.concurso.dataProva);
@@ -708,6 +989,333 @@
           aplicar("Ordem atualizada — o plano já mudou.");
         },
       }));
+    }
+  }
+
+  /* ============================ CRONOGRAMA: MODO RECEITA ================== */
+  function dataBR(iso) { return iso ? `${iso.slice(8)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}` : ""; }
+  function diasAte(iso) { return Math.round((new Date(iso + "T00:00:00") - new Date(S.hojeISO() + "T00:00:00")) / 864e5); }
+  function renderCronogramaReceita() {
+    const fase = faseReceita();
+    const div = fase.div;
+    const r = estado.receita;
+    const p = estado.perfil;
+    const dr = diasAte(r.dataProva);
+    const sz = estado.concurso.dataProva;
+    const fila = filaReceita();
+    // estimativa: minutos de tópicos que cabem até a prova x minutos pendentes
+    let livre = 0;
+    for (let iso = S.hojeISO(); iso < r.dataProva; iso = S.addDiasISO(iso, 1)) {
+      livre += Math.max(0, capDia(iso) - extrasDoDia(iso).reduce((a, i) => a + i.min, 0));
+    }
+    const pend = fila.reduce((a, x) => a + x.min, 0);
+    const cobre = pend ? Math.min(100, Math.round((livre / pend) * 100)) : 100;
+
+    const barra = ["comum", "ba", "receita"].map((g) => div[g] ? `<div class="db-${g}" style="width:${div[g]}%">${div[g] >= 25 ? { comum: "comum", ba: "BA", receita: "Receita" }[g] + " " : ""}${div[g]}%</div>` : "").join("");
+    const linha = (m) => {
+      const tops = m.topicos;
+      const feitos = tops.filter((t) => t.status === "concluido").length;
+      const prox = grupoDe(m) === "pausada" ? null : topicosReceitaOrdenados(m)[0];
+      return `<div class="mat-row" data-mr="${m.id}">
+          <span class="nome">${esc(m.nome)}<span class="mat-sit">${feitos}/${tops.length} tópicos${prox ? ` · próximo: ${esc(prox.nome)}` : ""}</span></span>
+          <button class="badge media" data-mr="${m.id}">ver</button>
+        </div>`;
+    };
+    const grupos = ["comum", "ba", "receita", "pausada"].map((g) => {
+      const ms = estado.materias.filter((m) => grupoDe(m) === g)
+        .sort((a, b) => (g === "pausada" ? 0 : pesoReceita(b) - pesoReceita(a)) || a.ordem - b.ordem);
+      if (!ms.length) return "";
+      return `<div class="tier-head tier-${g}">${GRUPO_LABEL[g]}${div[g] != null ? ` <small>· ${div[g]}% do tempo</small>` : ""}</div>${ms.map(linha).join("")}`;
+    }).join("");
+    const dias = planoProximosDias(7);
+    const itemDia = (it) => it.tipo === "x"
+      ? `<div class="dia-item${it.feito ? " feito" : ""}"><span class="mat">${esc(it.titulo)} · ${fmtMin(it.min)}</span>${esc(it.sub)}</div>`
+      : `<div class="dia-item${it.top.status === "concluido" ? " feito" : ""}"><span class="mat">${esc(it.mat.nome)} · ${fmtMin(it.min)}</span>${esc(it.top.nome)}</div>`;
+    const proxHTML = dias.map((d) => `
+      <div class="dia-plano${d.hoje ? " dia-hoje" : ""}">
+        <div class="dia-cab">${DIAS_NOME[d.dow]} · ${d.iso.slice(8)}/${d.iso.slice(5, 7)}${d.hoje ? " · hoje" : ""}</div>
+        ${d.itens.length ? d.itens.map(itemDia).join("") : '<div class="dia-item">livre</div>'}
+      </div>`).join("");
+    const minTxt = (() => {
+      const m = p.minutosDia;
+      const iguais = m.slice(0, 6).every((x) => x === m[0]);
+      return iguais ? `${fmtMin(m[0])} · sáb ${fmtMin(m[6])}` : `${fmtMin(m.reduce((a, b) => a + b, 0))}/sem`;
+    })();
+
+    el("view-cronograma").innerHTML = `
+      <div class="banner">📌 Modo <strong>SEFAZ + Receita</strong> até ${dataBR(r.dataProva)}. O tempo é dividido entre a base comum, a Bahia e as matérias só da Receita; dentro de cada matéria vem primeiro o que mais cai na FGV.</div>
+      <div class="card">
+        <div class="sec-title" style="margin-top:0">As duas provas</div>
+        <div class="provas2">
+          <div class="prova-box"><b>Receita Federal</b><span class="num">${dr}</span> ${dr === 1 ? "dia" : "dias"} · ${dataBR(r.dataProva)}</div>
+          <div class="prova-box"><b>SEFAZ-BA</b>${sz ? `<span class="num">${diasAte(sz)}</span> dias · ${dataBR(sz)}` : `<span class="sem">sem data ainda</span>`}</div>
+        </div>
+        <p class="dica" style="margin:10px 0 0">${esc(fase.motivo)}</p>
+        <button class="btn" id="prova-editar" style="width:100%;margin-top:10px">${sz ? "Alterar dados da prova da SEFAZ" : "Informar a data da prova da SEFAZ"}</button>
+      </div>
+      <div class="grid-2">
+        <div class="col">
+          <div class="card">
+            <div class="sec-title" style="margin-top:0">Divisão do tempo ${hlp("divisao")}</div>
+            <div class="div-bar">${barra}</div>
+            <button class="btn" id="div-ajustar" style="width:100%;margin:10px 0 4px">Ajustar a divisão</button>
+            <p class="dica">Toque numa matéria pra ver os tópicos na ordem do que mais cai ou mudar o bloco dela.</p>
+            ${grupos}
+          </div>
+        </div>
+        <div class="col">
+          <div class="sec-title">Seu ritmo ${hlp("ritmoReceita")}</div>
+          <div class="config">
+            <button class="cfg" id="cfg-minutos"><div class="k">Horas/dia</div><div class="v">${minTxt}</div></button>
+            <button class="cfg" id="cfg-sessao"><div class="k">Sessão</div><div class="v">${p.sessaoMin}min</div></button>
+            <button class="cfg" id="cfg-rec-off"><div class="k">Modo</div><div class="v">Receita</div></button>
+          </div>
+          <div class="estimativa">🏁 ${pend === 0 ? "Todos os tópicos concluídos! Agora é revisão e questões." : cobre >= 100
+            ? `No seu ritmo, dá pra passar por <strong>todos os tópicos</strong> até a prova da Receita.`
+            : `No seu ritmo, até a prova dá pra passar por <strong>~${cobre}%</strong> do que falta. Como a fila começa pelo que mais cai, o que pode ficar de fora é o que quase não cai.`} ${hlp("estimativaReceita")}</div>
+          <div class="card"><h3>Próximos dias</h3>${proxHTML}</div>
+        </div>
+      </div>`;
+
+    const aplicar = (msg) => { replanejarHoje(); salvar(); renderCronograma(); atualizarChip(); if (msg) toast(msg); };
+    el("prova-editar").addEventListener("click", modalProva);
+    el("div-ajustar").addEventListener("click", () => modalDivisao(aplicar));
+    el("cfg-minutos").addEventListener("click", () => modalMinutosDia(aplicar));
+    el("cfg-sessao").addEventListener("click", () =>
+      modalNumero("Tamanho da sessão (minutos)", "Quanto tempo cada tópico ocupa no plano. Os de leitura rápida ficam com 15 minutos.", p.sessaoMin, 20, (v) => {
+        p.sessaoMin = v; aplicar("Plano atualizado.");
+      }));
+    el("cfg-rec-off").addEventListener("click", () => {
+      const bg = abrirModal(`<h3>Desligar o modo Receita?</h3>
+        <p class="sub">O plano volta a ser só da SEFAZ (prioridades e tópicos por dia). Nada do que você estudou se perde, e dá pra ligar de novo no Cronograma.</p>
+        <div class="btn-row"><button class="btn" id="mod-cancel" style="flex:1">Cancelar</button><button class="btn primary" id="mod-ok" style="flex:1">Desligar</button></div>`);
+      bg.querySelector("#mod-cancel").addEventListener("click", fecharModal);
+      bg.querySelector("#mod-ok").addEventListener("click", () => { estado.receita.ativo = false; fecharModal(); aplicar("Modo Receita desligado."); });
+    });
+    el("view-cronograma").querySelectorAll("[data-mr]").forEach((n) =>
+      n.addEventListener("click", (e) => { e.stopPropagation(); modalMateriaReceita(n.dataset.mr, aplicar); }));
+  }
+  function modalDivisao(aplicar) {
+    const d = estado.receita.divisao;
+    const bg = abrirModal(`<h3>Divisão do tempo</h3>
+      <p class="sub">Quanto do tempo de tópicos vai pra cada bloco até a prova da Receita. Precisa somar 100%.</p>
+      <label>Base comum (as duas provas), %</label><input type="number" id="dv-comum" min="0" max="100" value="${d.comum}" />
+      <label>Legislação da Bahia, %</label><input type="number" id="dv-ba" min="0" max="100" value="${d.ba}" />
+      <label>Só da Receita, %</label><input type="number" id="dv-receita" min="0" max="100" value="${d.receita}" />
+      <p class="dica">Combinado inicial: 50 / 15 / 35. Se a prova da SEFAZ for marcada até 1 mês depois da Receita, a Bahia sobe sozinha pra 30%.</p>
+      <p class="erro-form" id="dv-erro"></p>
+      <div class="btn-row"><button class="btn" id="mod-cancel" style="flex:1">Cancelar</button><button class="btn primary" id="mod-ok" style="flex:1">Salvar</button></div>`);
+    bg.querySelector("#mod-cancel").addEventListener("click", fecharModal);
+    bg.querySelector("#mod-ok").addEventListener("click", () => {
+      const v = (k) => Math.round(+bg.querySelector("#dv-" + k).value || 0);
+      const nv = { comum: v("comum"), ba: v("ba"), receita: v("receita") };
+      if (Object.values(nv).some((x) => x < 0) || nv.comum + nv.ba + nv.receita !== 100) {
+        bg.querySelector("#dv-erro").textContent = `A soma precisa dar 100% (está em ${nv.comum + nv.ba + nv.receita}%).`;
+        return;
+      }
+      estado.receita.divisao = nv;
+      fecharModal();
+      aplicar("Divisão atualizada — o plano já mudou.");
+    });
+  }
+  function modalMinutosDia(aplicar) {
+    const m = estado.perfil.minutosDia.slice();
+    const campos = DIAS_NOME.map((d, i) => `<div class="min-dia"><span>${d}</span><input type="number" min="0" max="720" step="15" data-i="${i}" value="${m[i]}" /></div>`).join("");
+    const bg = abrirModal(`<h3>Minutos de estudo por dia</h3>
+      <p class="sub">Combinado: 3h (180 min) de domingo a sexta e 5h (300 min) no sábado. Coloque 0 no dia de folga.</p>
+      <div class="min-grid">${campos}</div>
+      <div class="btn-row"><button class="btn" id="mod-cancel" style="flex:1">Cancelar</button><button class="btn primary" id="mod-ok" style="flex:1">Salvar</button></div>`);
+    bg.querySelector("#mod-cancel").addEventListener("click", fecharModal);
+    bg.querySelector("#mod-ok").addEventListener("click", () => {
+      bg.querySelectorAll("input[data-i]").forEach((inp) => { m[+inp.dataset.i] = Math.max(0, Math.min(720, Math.round(+inp.value || 0))); });
+      estado.perfil.minutosDia = m;
+      fecharModal();
+      aplicar("Horários atualizados — o plano já mudou.");
+    });
+  }
+  function modalMateriaReceita(matId, aplicar) {
+    const m = estado.materias.find((x) => x.id === matId);
+    if (!m) return;
+    const g = grupoDe(m);
+    const ordem = [...topicosReceitaOrdenados(m), ...m.topicos.filter((t) => t.status === "concluido")];
+    const lista = ordem.map((t, i) => `<div class="dia-item${t.status === "concluido" ? " feito" : ""}">${t.status === "concluido" ? "✓" : i + 1 + "."} ${esc(t.nome)}${etiquetasTopico(t)}</div>`).join("");
+    const botoes = ["comum", "ba", "receita", "pausada"].map((k) => `<button data-g="${k}" class="${g === k ? "on" : ""}">${GRUPO_LABEL[k]}</button>`).join("");
+    const bg = abrirModal(`<h3>${esc(m.nome)}</h3>
+      <p class="sub">Ordem de estudo: pré-requisitos, depois o que mais cai na FGV. "Leitura rápida" = assunto que quase não cai (15 min).</p>
+      <div style="max-height:42vh;overflow:auto;margin-bottom:12px">${lista}</div>
+      <p class="dica">Bloco desta matéria no plano:</p>
+      <div class="pick">${botoes}</div>`);
+    bg.querySelectorAll(".pick button").forEach((b) => b.addEventListener("click", () => {
+      m.grupo = b.dataset.g;
+      fecharModal();
+      aplicar("Matéria movida — o plano já mudou.");
+    }));
+  }
+
+  /* ============================ TELA: DISCURSIVA ========================== */
+  let discTick = null;
+  function semanaDoTema(n) { return S.addDiasISO(R.inicioDisc, n * 7); }
+  function notaDoTema(n) { return (estado.discursiva.notas || []).find((x) => x.n === n); }
+  function espelhoCompleto(tema) { return [...tema.espelho, ["Língua e estrutura: texto coeso e fluente, de 20 a 30 linhas, sem copiar o enunciado", 6]]; }
+  function textoCorrecao(n) {
+    const tema = R.TEMAS[n];
+    return `Corrija minha resposta discursiva como a banca FGV corrigiria (concurso Receita Federal, Analista-Tributário).
+
+TEMA: ${tema.titulo} (${tema.area})
+
+ENUNCIADO: ${tema.enunciado}
+
+ESPELHO DO APP (itens esperados, total de 30 pontos):
+${espelhoCompleto(tema).map(([i, p]) => `- ${i} (${p} pts)`).join("\n")}
+
+CRITÉRIOS DO EDITAL: nota de 0 a 30 e mínimo de 15. Avaliam o conteúdo e o domínio do tema, a coerência e a fluência do texto. Perde pontos: fugir parcialmente do tema, responder de forma incompleta, divagar, copiar o enunciado. Nota zero: em branco, ilegível ou fora do espaço. Tamanho: 20 a 30 linhas.
+
+Minha resposta está na foto anexada (escrita à mão, como na prova).
+
+Me devolva: 1) a nota de cada item do espelho e o total de 0 a 30; 2) onde perdi pontos, citando minhas linhas; 3) os erros de português que pesam na fluência; 4) uma resposta modelo de 20 a 30 linhas.`;
+  }
+  function copiarCorrecao(n) {
+    const txt = textoCorrecao(n);
+    const fallback = () => {
+      const bg = abrirModal(`<h3>Pedido de correção</h3><p class="sub">Copie o texto abaixo e cole no chat do Claude junto com a foto da sua resposta.</p>
+        <textarea id="corr-txt" style="width:100%;height:40vh">${esc(txt)}</textarea>
+        <button class="btn primary" id="info-ok" style="width:100%;margin-top:10px">Fechar</button>`);
+      const ta = bg.querySelector("#corr-txt"); ta.focus(); ta.select();
+      bg.querySelector("#info-ok").addEventListener("click", fecharModal);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(() => toast("Pedido copiado! Cole no chat do Claude junto com a foto da resposta."), fallback);
+    } else fallback();
+  }
+  function modalNotaDisc(n) {
+    const atual = notaDoTema(n);
+    const bg = abrirModal(`<h3>Nota da discursiva</h3><p class="sub">${esc(R.TEMAS[n].titulo)} · de 0 a 30 (mínimo para passar: 15)</p>
+      <input type="number" id="dn-nota" min="0" max="30" step="0.5" value="${atual ? atual.nota : ""}" placeholder="ex.: 18" />
+      <label>Observação (opcional)</label><input type="text" id="dn-obs" value="${atual ? esc(atual.obs || "") : ""}" placeholder="ex.: esqueci a exceção do art. 133" />
+      <p class="erro-form" id="dn-erro"></p>
+      <div class="btn-row"><button class="btn" id="mod-cancel" style="flex:1">Cancelar</button><button class="btn primary" id="mod-ok" style="flex:1">Salvar</button></div>`);
+    bg.querySelector("#mod-cancel").addEventListener("click", fecharModal);
+    bg.querySelector("#mod-ok").addEventListener("click", () => {
+      const v = +bg.querySelector("#dn-nota").value;
+      if (bg.querySelector("#dn-nota").value === "" || isNaN(v) || v < 0 || v > 30) { bg.querySelector("#dn-erro").textContent = "A nota vai de 0 a 30."; return; }
+      const d = estado.discursiva;
+      d.notas = (d.notas || []).filter((x) => x.n !== n);
+      d.notas.push({ id: "dn_" + n, n, nota: v, obs: bg.querySelector("#dn-obs").value.trim(), data: S.hojeISO() });
+      d.feitos[`x:escrever:${S.addDiasISO(semanaDoTema(n), 6)}`] = true;
+      if (d.escrita && d.escrita.n === n) d.escrita = null;
+      salvar(); fecharModal(); renderDiscursiva();
+      toast(v >= 15 ? "Nota salva! Acima do mínimo 💪" : "Nota salva. Bora subir essa no próximo domingo!");
+    });
+  }
+  function modalTema(n, mostrarResposta) {
+    const tema = R.TEMAS[n];
+    const ini = semanaDoTema(n);
+    const bg = abrirModal(`<h3>${esc(tema.titulo)}</h3>
+      <p class="sub">Semana ${n + 1} · ${dataBR(ini).slice(0, 5)} a ${dataBR(S.addDiasISO(ini, 6)).slice(0, 5)} · ${esc(tema.area)}</p>
+      <div style="max-height:55vh;overflow:auto">
+        <p class="dica"><strong>Base legal:</strong> ${esc(tema.base)}</p>
+        <p class="dica"><strong>Regras:</strong> ${esc(tema.regras)}</p>
+        <p class="dica"><strong>Exceções:</strong> ${esc(tema.excecoes)}</p>
+        ${mostrarResposta ? `<p class="dica"><strong>Enunciado:</strong> ${esc(tema.enunciado)}</p>
+        <p class="dica"><strong>Espelho:</strong></p><ul class="disc-esp">${espelhoCompleto(tema).map(([i, p]) => `<li>${esc(i)} <b>${p} pts</b></li>`).join("")}</ul>` : `<p class="dica">O enunciado e o espelho aparecem quando você começar a escrita.</p>`}
+      </div>
+      <button class="btn primary" id="info-ok" style="width:100%;margin-top:10px">Fechar</button>`);
+    bg.querySelector("#info-ok").addEventListener("click", fecharModal);
+  }
+  function renderDiscursiva() {
+    if (discTick) { clearInterval(discTick); discTick = null; }
+    const v = el("view-discursiva");
+    if (!R || !estado.discursiva) { v.innerHTML = `<div class="empty">A discursiva faz parte do modo Receita.</div>`; return; }
+    const hoje = S.hojeISO();
+    const d = estado.discursiva;
+    const sem = semanaDisc(hoje);
+    const td = temaDaSemana(hoje);
+    const n = td ? td.n : sem < 0 ? 0 : null; // antes de começar: mostra o tema 1
+    let atualHTML;
+    if (n == null) {
+      atualHTML = `<div class="card"><h3>Semana de revisão</h3><p class="dica">Os temas acabaram. Releia os espelhos das semanas anteriores, principalmente onde sua nota foi mais baixa.</p></div>`;
+    } else {
+      const tema = R.TEMAS[n];
+      const ini = semanaDoTema(n);
+      const leituras = R.LEITURAS.map((f, k) => {
+        const iso = S.addDiasISO(ini, k);
+        const id = `x:ler:${iso}`;
+        return `<div class="task ${d.feitos[id] ? "done" : ""}" data-x="${id}">
+          <button class="box" aria-label="Marcar leitura">✓</button>
+          <div class="txt"><span class="mat">${R.DIA_LEITURA[k]} · 15 min${iso === hoje ? " · hoje" : ""}</span>${esc(f(tema))}</div></div>`;
+      }).join("");
+      const esc_ = d.escrita && d.escrita.n === n ? d.escrita : null;
+      const nota = notaDoTema(n);
+      const comecou = !!esc_ || !!nota;
+      atualHTML = `
+        <div class="card">
+          <div class="sec-title" style="margin-top:0">Semana ${n + 1} de ${R.TEMAS.length} · ${esc(tema.area)}${sem < 0 ? " · começa segunda" : ""}</div>
+          <h3 style="margin-top:4px">${esc(tema.titulo)}</h3>
+          <p class="dica"><strong>Base legal:</strong> ${esc(tema.base)}</p>
+          ${leituras}
+        </div>
+        <div class="card">
+          <h3>Domingo: escrever como na prova ${hlp("discursiva")}</h3>
+          ${!comecou ? `<p class="dica">À mão, de 20 a 30 linhas, em até 50 minutos. O enunciado aparece quando você começar.</p>
+            <button class="btn primary" id="disc-comecar" style="width:100%">Começar a escrita (50 min)</button>` : `
+            <p class="dica"><strong>Enunciado:</strong> ${esc(tema.enunciado)}</p>
+            ${esc_ && !nota ? `<div class="disc-timer" id="disc-timer"></div>` : ""}
+            <div class="btn-row" style="flex-wrap:wrap">
+              <button class="btn" id="disc-espelho" style="flex:1">Ver espelho</button>
+              <button class="btn" id="disc-copiar" style="flex:1">Pedir correção</button>
+              <button class="btn primary" id="disc-nota" style="flex:1">${nota ? `Nota: ${nota.nota}` : "Lançar nota"}</button>
+            </div>
+            <p class="dica" style="margin-top:8px">"Pedir correção" copia o pedido com o enunciado, o espelho e os critérios da banca. Cole no chat do Claude junto com a foto da sua resposta.</p>`}
+        </div>`;
+    }
+    const notas = [...(d.notas || [])].sort((a, b) => a.n - b.n);
+    const graf = notas.length ? `<div class="disc-graf">${notas.map((x) => `
+        <div class="col" title="Semana ${x.n + 1}: ${x.nota}"><span class="v">${x.nota}</span><div class="bar-v${x.nota >= 15 ? " ok" : ""}" style="height:${Math.max(4, Math.round((x.nota / 30) * 100))}%"></div><span>S${x.n + 1}</span></div>`).join("")}
+        <div class="linha15" title="mínimo 15"></div></div>`
+      : `<div class="empty" style="font-size:16px">Suas notas aparecem aqui depois do primeiro domingo.</div>`;
+    const todos = R.TEMAS.map((t, i) => {
+      const ini = semanaDoTema(i);
+      const nt = notaDoTema(i);
+      return `<div class="mat-row" data-tema="${i}"><span class="nome">S${i + 1} · ${esc(t.titulo)}<span class="mat-sit">${dataBR(ini).slice(0, 5)} a ${dataBR(S.addDiasISO(ini, 6)).slice(0, 5)} · ${esc(t.area)}</span></span>
+        <span class="badge ${nt ? (nt.nota >= 15 ? "alta" : "maxima") : "baixa"}">${nt ? nt.nota : i === n ? "agora" : "—"}</span></div>`;
+    }).join("");
+
+    v.innerHTML = `
+      <div class="banner">✍️ Um tema por semana, alternando Tributário e Previdenciário (os que mais caem primeiro). De segunda a sexta, 15 minutos de leitura; no domingo, escrita como na prova.</div>
+      <div class="grid-2">
+        <div class="col">${atualHTML}</div>
+        <div class="col">
+          <div class="card"><h3>Suas notas <small style="font-family:var(--f-hand);color:var(--text-3)">(mínimo 15 de 30)</small></h3>${graf}</div>
+          <div class="card"><h3>Todos os temas</h3>${todos}</div>
+        </div>
+      </div>`;
+
+    v.querySelectorAll(".task[data-x]").forEach((node) => node.querySelector(".box").addEventListener("click", () => {
+      const id = node.dataset.x;
+      if (d.feitos[id]) delete d.feitos[id]; else d.feitos[id] = true;
+      salvar(); renderDiscursiva();
+    }));
+    v.querySelectorAll("[data-tema]").forEach((node) => node.addEventListener("click", () => {
+      const i = +node.dataset.tema;
+      const passou = S.addDiasISO(semanaDoTema(i), 6) < hoje;
+      modalTema(i, passou || !!notaDoTema(i) || (d.escrita && d.escrita.n === i));
+    }));
+    const bc = el("disc-comecar");
+    if (bc) bc.addEventListener("click", () => { d.escrita = { n, inicio: Date.now() }; salvar(); renderDiscursiva(); });
+    const be = el("disc-espelho"); if (be) be.addEventListener("click", () => modalTema(n, true));
+    const bp = el("disc-copiar"); if (bp) bp.addEventListener("click", () => copiarCorrecao(n));
+    const bn = el("disc-nota"); if (bn) bn.addEventListener("click", () => modalNotaDisc(n));
+    const tm = el("disc-timer");
+    if (tm && d.escrita) {
+      const fim = d.escrita.inicio + R.discMin * 60000;
+      const upd = () => {
+        const node = el("disc-timer");
+        if (!node) { clearInterval(discTick); discTick = null; return; }
+        const rest = Math.max(0, Math.round((fim - Date.now()) / 1000));
+        node.textContent = rest > 0 ? `⏱️ ${String(Math.floor(rest / 60)).padStart(2, "0")}:${String(rest % 60).padStart(2, "0")} restantes` : "⏱️ Tempo esgotado! Hora de corrigir.";
+      };
+      upd();
+      discTick = setInterval(upd, 1000);
     }
   }
 
@@ -923,8 +1531,8 @@
     if (QBANCO) return Promise.resolve(QBANCO);
     if (!qCarregando) {
       qCarregando = Promise.all([
-        fetch("questoes/cesgranrio.json?v=11").then((r) => r.json()),
-        fetch("questoes/leiseca.json?v=11").then((r) => r.json()),
+        fetch("questoes/cesgranrio.json?v=13").then((r) => r.json()),
+        fetch("questoes/leiseca.json?v=13").then((r) => r.json()),
       ]).then(([c, l]) => {
         QBANCO = { cesg: c.questoes || [], lei: l.questoes || [] };
         qErro = false;
@@ -974,7 +1582,7 @@
     return h.replace(/\n/g, "<br>");
   }
   function registrarResposta(item, ok) {
-    estado.respostas.push({ d: S.hojeISO(), m: item.m, f: item.tipo === "mc" ? "cesg" : "lei", ok });
+    estado.respostas.push({ id: S.uid("r"), d: S.hojeISO(), m: item.m, f: item.tipo === "mc" ? "cesg" : "lei", ok });
     const i = estado.qErradas.indexOf(item.id);
     if (!ok && i < 0) estado.qErradas.push(item.id);
     if (ok && i >= 0) estado.qErradas.splice(i, 1);
@@ -1165,7 +1773,7 @@
   const LEI_CACHE = {};
   function carregarLei(id) {
     if (LEI_CACHE[id]) return Promise.resolve(LEI_CACHE[id]);
-    return fetch(`leis/${id}.json?v=11`).then((r) => r.json()).then((j) => (LEI_CACHE[id] = j));
+    return fetch(`leis/${id}.json?v=13`).then((r) => r.json()).then((j) => (LEI_CACHE[id] = j));
   }
   function leiDoRotulo(l) {
     if (!l) return null;
@@ -1546,15 +2154,23 @@
     const linhasGerais = gerais.map(([n, q]) => `<tr><td>${n}</td><td>${q} questões</td></tr>`).join("");
     el("view-sobre").innerHTML = `
       <img class="capa-sobre" src="img/capa.jpg" alt="Capa do caderno Rumo à SEFAZ" />
+      <div class="card" id="card-nuvem"></div>
       <div class="card">
         <h3>Seus dados ${hlp("backup")}</h3>
-        <p class="dica">Tudo o que você registra fica salvo <strong>só neste aparelho</strong>. As atualizações do app não apagam nada; o que apaga é limpar os dados do navegador, desinstalar o app ou trocar de aparelho. Por isso, faça um backup de vez em quando.</p>
+        <p class="dica">${window.NUVEM && window.NUVEM.ativo()
+          ? "Tudo fica salvo neste aparelho e também na sua nuvem (card acima). O backup .json é uma garantia extra: guarde um de vez em quando."
+          : "Tudo o que você registra fica salvo <strong>só neste aparelho</strong>. As atualizações do app não apagam nada; o que apaga é limpar os dados do navegador, desinstalar o app ou trocar de aparelho. Por isso, faça um backup de vez em quando "}</p>
         <p class="dica" id="dados-status">Último backup: ${estado.perfil.ultimoBackup ? estado.perfil.ultimoBackup.split("-").reverse().join("/") : "nenhum ainda"}</p>
         <div class="btn-row">
           <button class="btn primary" id="bk-baixar" style="flex:1">⬇ Baixar backup</button>
           <button class="btn" id="bk-restaurar" style="flex:1">⬆ Restaurar backup</button>
         </div>
         <input type="file" id="bk-arquivo" accept="application/json,.json" style="display:none" />
+      </div>
+      <div class="card">
+        <h3>Receita Federal (Analista-Tributário)</h3>
+        <p style="font-size:14px;color:var(--text-2);line-height:1.6">Banca <strong>FGV</strong>, prova prevista para <strong>21/03/2027</strong>. Manhã: 60 questões básicas (1 ponto cada) e a discursiva; tarde: 80 específicas (2 pontos cada). Para passar: 50% nas básicas, 50% nas específicas e <strong>nenhuma matéria zerada</strong>; discursiva com mínimo de 15 de 30.</p>
+        <p style="font-size:14px;color:var(--text-2);line-height:1.6">A ordem dos tópicos segue o que mais caiu nas provas reais da FGV de 2023 (Analista manhã e tarde e Auditor tarde), classificadas questão por questão, conferida com levantamentos do TEC Concursos e do Estratégia. Assuntos novos (CBS, Imposto Seletivo, OEA, LC 225/2026) aparecem como "sem histórico". É uma prova por cargo: serve de tendência, não de garantia.</p>
       </div>
       <div class="card">
         <h3>Em que este app se baseia</h3>
@@ -1608,6 +2224,7 @@
       </div>
     `;
     ligarBackup();
+    if (window.NUVEM) window.NUVEM.ligarCard();
   }
 
   /* --------------------------- backup -------------------------------------- */
@@ -1649,10 +2266,11 @@
       const quando = dados.perfil.ultimoBackup ? dados.perfil.ultimoBackup.split("-").reverse().join("/") : "data desconhecida";
       const bg = abrirModal(`<h3>Restaurar backup?</h3>
         <p class="sub">Backup de <strong>${esc(quando)}</strong>: ${dados.sessoes.length} sessões de estudo e ${(dados.respostas || []).length} questões respondidas.</p>
-        <p class="sub">Os dados atuais deste aparelho serão <strong>substituídos</strong> pelos do backup. O que você fez depois dele se perde. Se estiver em dúvida, baixe um backup de agora antes.</p>
+        <p class="sub">Os dados atuais deste aparelho${window.NUVEM && window.NUVEM.ativo() ? " <strong>e da nuvem</strong>" : ""} serão <strong>substituídos</strong> pelos do backup. O que você fez depois dele se perde. Se estiver em dúvida, baixe um backup de agora antes.</p>
         <div class="btn-row"><button class="btn" id="mod-cancel" style="flex:1">Cancelar</button><button class="btn" id="mod-ok" style="flex:1;background:var(--coral)">Restaurar</button></div>`);
       bg.querySelector("#mod-cancel").onclick = fecharModal;
       bg.querySelector("#mod-ok").onclick = () => {
+        if (window.NUVEM) window.NUVEM.forcarEnvio(); // o backup vira a nova verdade também na nuvem
         localStorage.setItem(S.STORE_KEY, JSON.stringify(dados));
         location.reload();
       };
@@ -1720,6 +2338,11 @@
     manual: { t: "Lançamento manual", d: "Estudou sem usar o cronômetro? Registre aqui os minutos e as questões que você fez. Dá pra marcar o tópico como concluído de uma vez." },
     media: { t: "Média dos últimos 7 dias", d: "Quanto você estudou por dia, em média, na última semana (contando também os dias sem estudo)." },
     acertos: { t: "Acertos", d: "Sua porcentagem de acertos, somando as questões da aba Questões e as que você lançou à mão no Registrar." },
+    hojeReceita: { t: "Plano de hoje", d: "O app monta o dia com o seu tempo: 3h de domingo a sexta e 5h no sábado. Cada tópico ocupa uma sessão de ~45 minutos; os assuntos que quase não caem entram como leitura rápida de 15 minutos. De segunda a sexta tem 15 minutos de leitura da discursiva; no domingo, a escrita como na prova e a revisão da semana. Etiquetas: \"as duas\" serve pra SEFAZ e pra Receita; \"cai muito\" foi muito cobrado pela FGV em 2023." },
+    divisao: { t: "Divisão do tempo", d: "Até a prova da Receita, o tempo de tópicos é repartido em três blocos: base comum (matérias das duas provas, no nível da Receita), Legislação da Bahia (pra não esquecer) e matérias só da Receita. Dentro de cada bloco, matéria que vale mais pontos aparece mais vezes, mas toda matéria aparece de tempos em tempos: nenhuma fica zerada. Informática e Igualdade Racial ficam pausadas até o edital da SEFAZ." },
+    ritmoReceita: { t: "Seu ritmo", d: "Horas/dia: quanto tempo você tem em cada dia da semana. Sessão: quanto tempo cada tópico ocupa no plano. Modo: desliga o modo Receita e volta pro plano só da SEFAZ." },
+    estimativaReceita: { t: "Vai dar tempo?", d: "Compara o tempo de estudo que você tem até a prova da Receita com o tempo que os tópicos pendentes pedem. A fila começa pelo que mais cai, então se não der pra tudo, o que fica de fora é o que quase não cai." },
+    discursiva: { t: "Discursiva", d: "Na prova da Receita, a discursiva é 1 questão de Direito Tributário e Previdenciário, de 20 a 30 linhas, valendo 30 pontos (mínimo 15). Aqui você treina um tema por semana: lê de segunda a sexta e, no domingo, escreve à mão em 50 minutos. Depois veja o espelho, toque em \"Pedir correção\" pra copiar o pedido e cole no chat do Claude com a foto da resposta. Lance a nota pra acompanhar a evolução." },
     questoes: { t: "Tipos de questão", d: "Estilo da banca: múltipla escolha de provas reais da Cesgranrio, pra pegar o jeito da banca. Lei seca: certo ou errado com o texto da lei; às vezes o texto vem certinho, às vezes com uma pegadinha trocada. As que você errar ficam guardadas pra refazer." },
   };
   function hlp(chave) {
@@ -1783,7 +2406,7 @@
   }
 
   /* --------------------------- roteador ------------------------------------ */
-  const RENDER = { hoje: renderHoje, cronograma: renderCronograma, questoes: renderQuestoes, registrar: renderRegistrar, revisoes: renderRevisoes, simulados: renderSimulados, historico: renderHistorico, sobre: renderSobre };
+  const RENDER = { hoje: renderHoje, cronograma: renderCronograma, discursiva: renderDiscursiva, questoes: renderQuestoes, registrar: renderRegistrar, revisoes: renderRevisoes, simulados: renderSimulados, historico: renderHistorico, sobre: renderSobre };
   function irPara(view) {
     document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
     el("view-" + view).classList.add("active");
@@ -1799,6 +2422,7 @@
   el("float-timer").addEventListener("click", () => irPara("registrar"));
   // etiqueta do topo (edital / contagem regressiva): abre os dados da prova
   el("chip-prova").addEventListener("click", modalProva);
+  el("chip-receita").addEventListener("click", () => irPara("cronograma"));
   // ao voltar pro app (ex.: tablet desbloqueado), atualiza o relógio na hora
   document.addEventListener("visibilitychange", () => { if (!document.hidden) atualizaTimer(); });
 
@@ -1846,8 +2470,41 @@
     navigator.storage.persisted().then((ok) => { if (!ok) navigator.storage.persist().catch(() => {}); }).catch(() => {});
   }
 
+  /* --------------------------- ponte com a nuvem (nuvem.js) ---------------- */
+  function baixarJSON(obj, nome) {
+    const blob = new Blob([JSON.stringify(obj)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = nome;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+  function telaAtual() {
+    const v = document.querySelector(".view.active");
+    return v ? v.id.replace("view-", "") : "hoje";
+  }
+  function rerender() {
+    const v = telaAtual();
+    // não atrapalha uma sessão de questões em andamento
+    if (v === "questoes" && typeof qSessao !== "undefined" && qSessao && !qSessao.fim) { atualizarChip(); return; }
+    (RENDER[v] || renderHoje)();
+    atualizarChip(); garantirTick(); atualizaTimer();
+  }
+  window.RUMO = {
+    obter: () => estado,
+    substituir(novo) {
+      estado = novo;
+      normalizar();
+      migrarReceita();
+      S.salvarEstado(estado);
+      rerender();
+    },
+    rerender, abrirModal, fecharModal, modalInfo, toast, esc, baixarJSON,
+  };
+
   // inicial
   migrarPrioridadesV10();
+  migrarReceita();
   renderHoje();
   atualizarChip();
   garantirTick();
