@@ -566,12 +566,26 @@
     const dias = (due) => Math.max(1, Math.round((new Date(due) - agora) / 864e5));
     return [1, 2, 3, 4].map((g) => dias(r[g].card.due));
   }
+  // revisões avaliadas nesta abertura do app: ficam no lugar, com "Desfazer"
+  // (o item não some, então o de baixo não sobe pra debaixo do dedo)
+  const revFeitas = {};
   function revisar(topicoId, nota) {
     const F = motorFSRS(), x = estado.cards[topicoId];
     if (!F || !x) return;
+    const antes = JSON.parse(JSON.stringify(x));
     x.c = F.next(hidratar(x.c), new Date(), nota).card;
     x.n = (x.n || 0) + 1;
-    estado.revLog.push({ id: S.uid("rv"), d: S.hojeISO(), t: topicoId, r: nota });
+    const logId = S.uid("rv");
+    estado.revLog.push({ id: logId, d: S.hojeISO(), t: topicoId, r: nota });
+    revFeitas[topicoId] = { antes, logId, nota, dia: S.hojeISO(), dataAntes: isoLocal(antes.c.due) };
+    salvar();
+  }
+  function desfazerRevisao(topicoId) {
+    const f = revFeitas[topicoId];
+    if (!f) return;
+    estado.cards[topicoId] = f.antes;
+    estado.revLog = estado.revLog.filter((r) => r.id !== f.logId);
+    delete revFeitas[topicoId];
     salvar();
   }
   function nomeTopico(id) {
@@ -1531,8 +1545,8 @@ Me devolva: 1) a nota de cada item do espelho e o total de 0 a 30; 2) onde perdi
     if (QBANCO) return Promise.resolve(QBANCO);
     if (!qCarregando) {
       qCarregando = Promise.all([
-        fetch("questoes/cesgranrio.json?v=13").then((r) => r.json()),
-        fetch("questoes/leiseca.json?v=13").then((r) => r.json()),
+        fetch("questoes/cesgranrio.json?v=14").then((r) => r.json()),
+        fetch("questoes/leiseca.json?v=14").then((r) => r.json()),
       ]).then(([c, l]) => {
         QBANCO = { cesg: c.questoes || [], lei: l.questoes || [] };
         qErro = false;
@@ -1773,7 +1787,7 @@ Me devolva: 1) a nota de cada item do espelho e o total de 0 a 30; 2) onde perdi
   const LEI_CACHE = {};
   function carregarLei(id) {
     if (LEI_CACHE[id]) return Promise.resolve(LEI_CACHE[id]);
-    return fetch(`leis/${id}.json?v=13`).then((r) => r.json()).then((j) => (LEI_CACHE[id] = j));
+    return fetch(`leis/${id}.json?v=14`).then((r) => r.json()).then((j) => (LEI_CACHE[id] = j));
   }
   function leiDoRotulo(l) {
     if (!l) return null;
@@ -1865,6 +1879,8 @@ Me devolva: 1) a nota de cada item do espelho e o total de 0 a 30; 2) onde perdi
   }
 
   /* ============================ TELA: REVISÕES =========================== */
+  let ultimoToqueRev = 0;
+  const revEscolha = {};
   function renderRevisoes() {
     const hoje = S.hojeISO();
     const DOW = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
@@ -1876,12 +1892,28 @@ Me devolva: 1) a nota de cada item do espelho e o total de 0 a 30; 2) onde perdi
     }
     const NOMES = ["Errei", "Difícil", "Bom", "Fácil"];
     const fmtD = (n) => (n === 1 ? "1 dia" : `${n} dias`);
+    function linhaFeita(r) {
+      const n = nomeTopico(r.topicoId);
+      const f = revFeitas[r.topicoId];
+      const dias = Math.max(1, Math.round((new Date(estado.cards[r.topicoId].c.due) - new Date()) / 864e5));
+      return `<div class="rev-item feito" data-t="${r.topicoId}">
+        <div class="txt"><span class="mat">${esc(n.mat)}</span>${esc(n.top)}</div>
+        <div class="rev-ok"><span class="rn-sel rn${f.nota}">✓ ${NOMES[f.nota - 1]}</span><span>volta em ${fmtD(dias)}</span>
+          <button class="link-btn rev-desfazer" data-desfazer="${r.topicoId}">desfazer</button></div>
+      </div>`;
+    }
     function linhaHoje(r) {
+      if (revFeitas[r.topicoId]) return linhaFeita(r);
       const n = nomeTopico(r.topicoId);
       const pv = previaRevisao(r.topicoId) || [1, 1, 1, 1];
-      return `<div class="rev-item" data-t="${r.topicoId}">
+      const esc_ = revEscolha[r.topicoId];
+      return `<div class="rev-item${esc_ ? " escolhendo" : ""}" data-t="${r.topicoId}">
         <div class="txt"><span class="mat">${esc(n.mat)}</span>${esc(n.top)} <span class="revtag">${r.n + 1}ª revisão</span></div>
-        <div class="rev-notas">${NOMES.map((nm, i) => `<button class="rn rn${i + 1}" data-nota="${i + 1}">${nm}<small>volta em ${fmtD(pv[i])}</small></button>`).join("")}</div>
+        <div class="rev-notas">${NOMES.map((nm, i) => `<button class="rn rn${i + 1}${esc_ === i + 1 ? " sel" : esc_ ? " apagado" : ""}" data-nota="${i + 1}">${nm}<small>volta em ${fmtD(pv[i])}</small></button>`).join("")}</div>
+        ${esc_ ? `<div class="rev-conf">
+          <button class="btn" data-cancelar="${r.topicoId}">Cancelar</button>
+          <button class="btn primary" data-confirmar="${r.topicoId}">Confirmar: ${NOMES[esc_ - 1]} · volta em ${fmtD(pv[esc_ - 1])}</button>
+        </div>` : ""}
       </div>`;
     }
     function linhaProx(r) {
@@ -1891,9 +1923,14 @@ Me devolva: 1) a nota de cada item do espelho e o total de 0 a 30; 2) onde perdi
         <span class="revtag">${r.n + 1}ª revisão</span></div>`;
     }
 
+    Object.keys(revFeitas).forEach((t) => { if (revFeitas[t].dia !== hoje || !estado.cards[t]) delete revFeitas[t]; });
     const todos = cartoes().sort((a, b) => a.data.localeCompare(b.data));
-    const dueHoje = todos.filter((r) => r.data <= hoje);
-    const prox = todos.filter((r) => r.data > hoje);
+    // as avaliadas agora continuam na lista de hoje, na mesma posição
+    const posHoje = (r) => (revFeitas[r.topicoId] ? revFeitas[r.topicoId].dataAntes : r.data);
+    const dueHoje = todos.filter((r) => r.data <= hoje || revFeitas[r.topicoId])
+      .sort((a, b) => posHoje(a).localeCompare(posHoje(b)) || a.topicoId.localeCompare(b.topicoId));
+    const pendHoje = dueHoje.filter((r) => !revFeitas[r.topicoId]).length;
+    const prox = todos.filter((r) => r.data > hoje && !revFeitas[r.topicoId]);
     const grupos = [];
     prox.forEach((r) => {
       let g = grupos.find((x) => x.data === r.data);
@@ -1908,8 +1945,8 @@ Me devolva: 1) a nota de cada item do espelho e o total de 0 a 30; 2) onde perdi
 
     el("view-revisoes").innerHTML = `
       <div class="card">
-        <h3>Para revisar hoje <span style="font-family:var(--f-hand);font-size:17px;color:var(--text-2)">(${dueHoje.length})</span> ${hlp("revisoes")}</h3>
-        ${dueHoje.length ? `<p class="dica">Revise o assunto e toque em como foi. O app calcula sozinho quando ele volta.</p>${dueHoje.map(linhaHoje).join("")}` : '<div class="empty">Nada pendente por enquanto. ✨</div>'}
+        <h3>Para revisar hoje <span style="font-family:var(--f-hand);font-size:17px;color:var(--text-2)">(${pendHoje})</span> ${hlp("revisoes")}</h3>
+        ${dueHoje.length ? `<p class="dica">Revise o assunto e toque em como foi. Escolha como foi e toque em Confirmar; o app calcula sozinho quando ele volta. Confirmou errado? Use "desfazer".</p>${dueHoje.map(linhaHoje).join("")}` : '<div class="empty">Nada pendente por enquanto. ✨</div>'}
       </div>
       <div class="card">
         <h3>Agenda de revisões</h3>
@@ -1917,13 +1954,34 @@ Me devolva: 1) a nota de cada item do espelho e o total de 0 a 30; 2) onde perdi
         ${grupos.length ? gruposHTML : '<div class="empty">Conforme você conclui tópicos, as revisões aparecem aqui.</div>'}
       </div>
     `;
+    // 1º toque escolhe a nota; só o "Confirmar" grava
     el("view-revisoes").querySelectorAll(".rev-item [data-nota]").forEach((b) =>
       b.addEventListener("click", () => {
         const t = b.closest(".rev-item").dataset.t;
-        revisar(t, +b.dataset.nota);
-        const x = estado.cards[t];
-        const dias = x ? Math.max(1, Math.round((new Date(x.c.due) - new Date()) / 864e5)) : 0;
-        toast(`Anotado! Volta em ${fmtD(dias)}.`);
+        Object.keys(revEscolha).forEach((k) => { if (k !== t) delete revEscolha[k]; }); // uma escolha aberta por vez
+        revEscolha[t] = +b.dataset.nota;
+        ultimoToqueRev = Date.now();
+        renderRevisoes();
+      })
+    );
+    el("view-revisoes").querySelectorAll("[data-cancelar]").forEach((b) =>
+      b.addEventListener("click", () => { delete revEscolha[b.dataset.cancelar]; renderRevisoes(); }));
+    el("view-revisoes").querySelectorAll("[data-confirmar]").forEach((b) =>
+      b.addEventListener("click", () => {
+        if (Date.now() - ultimoToqueRev < 500) return; // toque duplo não confirma sem querer
+        const t = b.dataset.confirmar;
+        const nota = revEscolha[t];
+        delete revEscolha[t];
+        if (nota) revisar(t, nota);
+        ultimoToqueRev = Date.now();
+        renderRevisoes();
+      })
+    );
+    el("view-revisoes").querySelectorAll("[data-desfazer]").forEach((b) =>
+      b.addEventListener("click", () => {
+        desfazerRevisao(b.dataset.desfazer);
+        ultimoToqueRev = Date.now();
+        toast("Desfeito. Avalie de novo.");
         renderRevisoes();
       })
     );
