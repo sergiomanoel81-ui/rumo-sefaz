@@ -557,12 +557,27 @@
     const hoje = S.hojeISO();
     return cartoes().filter((r) => r.data <= hoje).sort((a, b) => a.data.localeCompare(b.data));
   }
+  // as 4 respostas possíveis. Pedido da Clara: "Difícil" volta sempre em 5 dias
+  // (o FSRS puro dava 10 contra 14 do Bom); nunca depois do "Bom"
+  const DIFICIL_DIAS = 5;
+  function opcoesRevisao(x, agora) {
+    const F = motorFSRS();
+    if (!F) return null;
+    const r = F.repeat(hidratar(x.c), agora);
+    const dias = (due) => Math.max(1, Math.round((new Date(due) - agora) / 864e5));
+    const bom = dias(r[3].card.due);
+    const dif = Math.max(1, Math.min(DIFICIL_DIAS, bom));
+    const due = new Date(agora.getTime() + dif * 864e5);
+    r[2].card = Object.assign({}, r[2].card, { due, scheduled_days: dif });
+    return r;
+  }
   // prévia de quando volta cada resposta (Errei/Difícil/Bom/Fácil), em dias
   function previaRevisao(topicoId) {
-    const F = motorFSRS(), x = estado.cards[topicoId];
-    if (!F || !x) return null;
+    const x = estado.cards[topicoId];
+    if (!x) return null;
     const agora = new Date();
-    const r = F.repeat(hidratar(x.c), agora);
+    const r = opcoesRevisao(x, agora);
+    if (!r) return null;
     const dias = (due) => Math.max(1, Math.round((new Date(due) - agora) / 864e5));
     return [1, 2, 3, 4].map((g) => dias(r[g].card.due));
   }
@@ -573,7 +588,7 @@
     const F = motorFSRS(), x = estado.cards[topicoId];
     if (!F || !x) return;
     const antes = JSON.parse(JSON.stringify(x));
-    x.c = F.next(hidratar(x.c), new Date(), nota).card;
+    x.c = opcoesRevisao(x, new Date())[nota].card;
     x.n = (x.n || 0) + 1;
     const logId = S.uid("rv");
     estado.revLog.push({ id: logId, d: S.hojeISO(), t: topicoId, r: nota });
@@ -1545,8 +1560,8 @@ Me devolva: 1) a nota de cada item do espelho e o total de 0 a 30; 2) onde perdi
     if (QBANCO) return Promise.resolve(QBANCO);
     if (!qCarregando) {
       qCarregando = Promise.all([
-        fetch("questoes/cesgranrio.json?v=14").then((r) => r.json()),
-        fetch("questoes/leiseca.json?v=14").then((r) => r.json()),
+        fetch("questoes/cesgranrio.json?v=15").then((r) => r.json()),
+        fetch("questoes/leiseca.json?v=15").then((r) => r.json()),
       ]).then(([c, l]) => {
         QBANCO = { cesg: c.questoes || [], lei: l.questoes || [] };
         qErro = false;
@@ -1787,7 +1802,7 @@ Me devolva: 1) a nota de cada item do espelho e o total de 0 a 30; 2) onde perdi
   const LEI_CACHE = {};
   function carregarLei(id) {
     if (LEI_CACHE[id]) return Promise.resolve(LEI_CACHE[id]);
-    return fetch(`leis/${id}.json?v=14`).then((r) => r.json()).then((j) => (LEI_CACHE[id] = j));
+    return fetch(`leis/${id}.json?v=15`).then((r) => r.json()).then((j) => (LEI_CACHE[id] = j));
   }
   function leiDoRotulo(l) {
     if (!l) return null;
@@ -2384,7 +2399,7 @@ Me devolva: 1) a nota de cada item do espelho e o total de 0 a 30; 2) onde perdi
     meta: { t: "Meta do dia", d: "Quanto tempo você quer estudar por dia. Você muda isso na aba Cronograma, em \"Horas/dia\"." },
     sequencia: { t: "Sequência 🔥", d: "Quantos dias seguidos você estudou. Estude pelo menos um pouquinho todos os dias pra não zerar a ofensiva!" },
     progresso: { t: "Progresso no edital", d: "A porcentagem do conteúdo que você já concluiu — no total e matéria por matéria. Vai subindo conforme você marca tópicos como estudados." },
-    revisoes: { t: "Revisões", d: "Quando você conclui um tópico, ele volta pra revisão depois de alguns dias. Ao revisar, diga como foi: Errei, Difícil, Bom ou Fácil. O app usa o FSRS (o mesmo método do Anki) pra calcular a próxima data: o que você lembra fácil volta mais tarde, o que você erra volta logo." },
+    revisoes: { t: "Revisões", d: "Quando você conclui um tópico, ele volta pra revisão depois de alguns dias. Ao revisar, diga como foi: Errei, Difícil, Bom ou Fácil. O app usa o FSRS (o mesmo método do Anki) pra calcular a próxima data: o que você lembra fácil volta mais tarde, o que você erra volta logo. \"Difícil\" volta sempre em 5 dias." },
     backup: { t: "Backup", d: "\"Baixar backup\" salva um arquivo .json com tudo (plano, sessões, anotações, revisões, questões e simulados) na pasta Downloads. Guarde no Drive ou mande pra você no WhatsApp. Se um dia trocar de aparelho ou limpar o navegador, use \"Restaurar backup\" e escolha esse arquivo." },
     anotacoes: { t: "Anotações das aulas", d: "Ao salvar uma sessão (no cronômetro ou no lançamento manual), escreva o que viu, a dúvida ou o que precisa revisar. As observações ficam aqui e no dia correspondente do Histórico. Toque em editar pra corrigir." },
     simulados: { t: "Simulados", d: "Registre cada simulado que fizer (de cursinho, de prova antiga ou do app). O gráfico mostra sua evolução e, se você informar a nota de corte na aba Cronograma, ela aparece como linha de referência." },
