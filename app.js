@@ -677,7 +677,8 @@
             ${rec ? `<span class="meta">${fmtMin(it.min)}</span>` : ""}
           </div>`).join("")
       : `<div class="empty">${rec && estado.receita && hoje === estado.receita.dataProva ? "Hoje é a prova da Receita. Boa sorte! 🍀" : "Tudo em dia por aqui! 🎉"}</div>`;
-    const avisoDescanso = ehHojeEstudo ? "" :
+    const diaDaProvaReceita = rec && estado.receita && hoje === estado.receita.dataProva;
+    const avisoDescanso = ehHojeEstudo || diaDaProvaReceita ? "" :
       `<p style="font-size:14px;color:var(--text-3);margin:0 0 6px">Hoje é folga no seu plano. Este é o próximo dia de estudo:</p>`;
 
     // constância: 4 semanas alinhadas por dia da semana (domingo a sábado)
@@ -1588,8 +1589,8 @@ Me devolva: 1) a nota de cada item do espelho e o total de 0 a 30; 2) onde perdi
     if (QBANCO) return Promise.resolve(QBANCO);
     if (!qCarregando) {
       qCarregando = Promise.all([
-        fetch("questoes/cesgranrio.json?v=17").then((r) => r.json()),
-        fetch("questoes/leiseca.json?v=17").then((r) => r.json()),
+        fetch("questoes/cesgranrio.json?v=18").then((r) => r.json()),
+        fetch("questoes/leiseca.json?v=18").then((r) => r.json()),
       ]).then(([c, l]) => {
         QBANCO = { cesg: c.questoes || [], lei: l.questoes || [] };
         qErro = false;
@@ -1830,7 +1831,7 @@ Me devolva: 1) a nota de cada item do espelho e o total de 0 a 30; 2) onde perdi
   const LEI_CACHE = {};
   function carregarLei(id) {
     if (LEI_CACHE[id]) return Promise.resolve(LEI_CACHE[id]);
-    return fetch(`leis/${id}.json?v=17`).then((r) => r.json()).then((j) => (LEI_CACHE[id] = j));
+    return fetch(`leis/${id}.json?v=18`).then((r) => r.json()).then((j) => (LEI_CACHE[id] = j));
   }
   function leiDoRotulo(l) {
     if (!l) return null;
