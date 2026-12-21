@@ -74,7 +74,7 @@
   function grupoDe(m) { return m.grupo || (R && R.GRUPOS[m.nome]) || "comum"; }
   function migrarReceita() {
     if (!R || (estado.receitaV || 0) >= R.versao) return;
-    if (!estado.receita) estado.receita = { ativo: true, dataProva: R.dataProva, divisao: { ...R.divisao } };
+    if (!estado.receita) estado.receita = { ativo: true, dataProva: R.dataProva, divisao: { ...R.divisao }, inicio: S.hojeISO() };
     const p = estado.perfil;
     if (!Array.isArray(p.minutosDia) || p.minutosDia.length !== 7) p.minutosDia = R.minutosDia.slice();
     if (!p.sessaoMin) p.sessaoMin = R.sessaoMin;
@@ -157,14 +157,25 @@
   // Fila do modo Receita: reparte os minutos entre os blocos conforme a
   // divisão e, dentro de cada bloco, entre as matérias conforme o peso delas
   // na prova (toda matéria aparece de tempos em tempos, nenhuma fica zerada).
-  function filaReceita(div) {
+  // A fila continua de um dia pro outro: o tempo que cada matéria (e cada bloco) já
+  // recebeu desde o início do modo Receita entra na conta. Assim o que ficou sem fazer
+  // ontem vem primeiro hoje, e o rodízio não recomeça do zero todo dia.
+  // `contar`: tópicos já reservados (o plano de hoje), pra prévia dos próximos dias.
+  function filaReceita(div, contar) {
     div = div || faseReceita().div || R.divisao;
-    const blocos = ["comum", "ba", "receita"].map((g) => ({
-      g, peso: div[g] || 0, vt: 0,
-      mats: estado.materias.filter((m) => grupoDe(m) === g)
-        .map((m) => ({ m, w: pesoReceita(m), vt: 0, tops: topicosReceitaOrdenados(m) }))
-        .filter((x) => x.tops.length),
-    })).filter((b) => b.peso > 0 && b.mats.length);
+    const ini = (estado.receita && estado.receita.inicio) || "2026-12-20"; // dia em que a v13 entrou no ar
+    const reservado = new Set(contar || []);
+    const usado = (m) => m.topicos.reduce((a, t) =>
+      a + ((t.status === "concluido" && t.estudadoEm && t.estudadoEm >= ini) || reservado.has(t.id) ? durTopico(t) : 0), 0);
+    const blocos = ["comum", "ba", "receita"].map((g) => {
+      const mats = estado.materias.filter((m) => grupoDe(m) === g)
+        .map((m) => ({ m, w: pesoReceita(m), u: usado(m), tops: topicosReceitaOrdenados(m).filter((t) => !reservado.has(t.id)) }));
+      const peso = div[g] || 0;
+      return {
+        g, peso, vt: peso ? mats.reduce((a, x) => a + x.u, 0) / peso : 0,
+        mats: mats.map((x) => ({ ...x, vt: x.u / x.w })).filter((x) => x.tops.length),
+      };
+    }).filter((b) => b.peso > 0 && b.mats.length);
     const out = [];
     let guarda = 0;
     while (blocos.length && guarda++ < 5000) {
@@ -392,7 +403,7 @@
     if (modoReceita()) {
       const { dia, itens } = planoDeHoje();
       const ja = new Set(itens.filter((i) => i.tipo === "topico").map((i) => i.top.id));
-      const fila = filaReceita().filter((x) => !ja.has(x.top.id));
+      const fila = filaReceita(null, [...ja]);
       const res = [{ iso: dia, dow: dowDe(dia), itens, hoje: true }];
       let iso = S.addDiasISO(dia, 1), seg = 0;
       while (res.length < qtdDias && seg++ < 60) {
@@ -1577,8 +1588,8 @@ Me devolva: 1) a nota de cada item do espelho e o total de 0 a 30; 2) onde perdi
     if (QBANCO) return Promise.resolve(QBANCO);
     if (!qCarregando) {
       qCarregando = Promise.all([
-        fetch("questoes/cesgranrio.json?v=16").then((r) => r.json()),
-        fetch("questoes/leiseca.json?v=16").then((r) => r.json()),
+        fetch("questoes/cesgranrio.json?v=17").then((r) => r.json()),
+        fetch("questoes/leiseca.json?v=17").then((r) => r.json()),
       ]).then(([c, l]) => {
         QBANCO = { cesg: c.questoes || [], lei: l.questoes || [] };
         qErro = false;
@@ -1819,7 +1830,7 @@ Me devolva: 1) a nota de cada item do espelho e o total de 0 a 30; 2) onde perdi
   const LEI_CACHE = {};
   function carregarLei(id) {
     if (LEI_CACHE[id]) return Promise.resolve(LEI_CACHE[id]);
-    return fetch(`leis/${id}.json?v=16`).then((r) => r.json()).then((j) => (LEI_CACHE[id] = j));
+    return fetch(`leis/${id}.json?v=17`).then((r) => r.json()).then((j) => (LEI_CACHE[id] = j));
   }
   function leiDoRotulo(l) {
     if (!l) return null;
